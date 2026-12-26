@@ -1,0 +1,329 @@
+namespace burst
+
+/// `burst clip` options. Defaults match the plan: 15 fps, 5 seconds, WebM only.
+pub struct burst.clip.Opts {
+    out: Option<str> = .None
+    fps: i32 = 15
+    seconds: i32 = 5
+    gif: bool = false
+}
+
+/// `burst clip [--out DIR] [--fps N] [--seconds N] [--gif] [--plain]`: drag a
+/// rectangle on the frozen screen, then record it with ffmpeg's x11grab.
+pub fn burst.clip.run(args: Vec<str>, plain: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, bx.x11.Core, bx.x11.Shm, burst.Shm, bx.x11.Ext, bx.x11.Libc, burst.Raw, std.Unsafe } {
+    let opts = match burst.clip.parse(args, plain) {
+        .Ok(o) => o,
+        .Err(code) => return code,
+    }
+    let burst.clip.Opts { out, fps, seconds, gif } = opts
+
+    let session = match burst.overlay.open() {
+        .Ok(s) => s,
+        .Err(code) => {
+            burst.clip.err(plain, "no display, SHM, or input grab")
+            return code
+        },
+    }
+    let s = session
+    let choice = burst.clip.select(mut s)
+
+    // Root coordinates of the chosen rectangle before the session is released.
+    let rx = 0i32
+    let ry = 0i32
+    let w = 0i32
+    let h = 0i32
+    let .Some(sel) = choice else {
+        burst.overlay.Session.close(mut s)
+        burst.clip.err(plain, "cancelled")
+        return 2
+    }
+    rx = s.mon.x + sel.x
+    ry = s.mon.y + sel.y
+    w = sel.w
+    h = sel.h
+
+    // Unmap the overlay before ffmpeg starts so the recording never contains
+    // burst's own border and crosshair. The short pause lets the compositor paint
+    // the area underneath before x11grab's first frame.
+    burst.overlay.Session.close(mut s)
+    std.sys.Clock.sleep(std.time.millis(200))
+
+    let folder = burst.clip.folder(out)
+    try { std.sys.Fs.make_dir_all(folder)? } catch { _ => {
+        burst.clip.err(plain, "cannot create $folder")
+        return 1
+    } }
+    let stem = try { burst.clip.stem()? } catch { _ => {
+        burst.clip.err(plain, "cannot read the local time")
+        return 1
+    } }
+    let webm = std.path.join(folder, "${stem}.webm")
+
+    let display = match std.sys.Env.var("DISPLAY") {
+        .Some(value) => value,
+        .None => ":1",
+    }
+
+    if !burst.clip.record(webm, display, rx, ry, w, h, fps, seconds, plain) {
+        burst.clip.err(plain, "ffmpeg recording failed")
+        return 1
+    }
+
+    if gif {
+        let fps2 = std.num.min(fps, 10)
+        let gifpath = std.path.join(folder, "${stem}.gif")
+        if !burst.clip.convert_gif(webm, gifpath, fps2) {
+            burst.clip.warn(plain, "GIF conversion failed; the WebM is still saved")
+            return 1
+        }
+    }
+
+    let line = if plain {
+        "saved ${webm} ${w}x${h} ${seconds}s\n"
+    } else {
+        "✅ saved: ${webm} (${w}x${h}) ${seconds}s\n"
+    }
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())? } catch { _ => () }
+    0
+}
+
+/// Parse only `clip`'s own flags; `--plain` is already known by the time this runs.
+priv fn burst.clip.parse(args: Vec<str>, plain: bool) -> std.Result<burst.clip.Opts, u8> needs { std.sys.Stdio } {
+    let out: Option<str> = .None
+    let fps = 15i32
+    let seconds = 5i32
+    let gif = false
+    let i: u64 = 1
+    while i < args.len() {
+        let .Some(a) = args.get_cloned(i) else { break }
+        if a == "--plain" {
+            i += 1
+        } else if a == "--gif" {
+            gif = true
+            i += 1
+        } else if a == "--out" {
+            let .Some(v) = args.get_cloned(i + 1) else {
+                burst.clip.usage(plain)
+                return .Err(2u8)
+            }
+            out = .Some(v)
+            i += 2
+        } else if a == "--fps" {
+            let .Some(v) = args.get_cloned(i + 1) else {
+                burst.clip.usage(plain)
+                return .Err(2u8)
+            }
+            fps = try { std.num.parse_i32(v)? } catch { _ => {
+                burst.clip.err(plain, "--fps must be a number from 1 to 60")
+                return .Err(2u8)
+            } }
+            if fps < 1 || fps > 60 {
+                burst.clip.err(plain, "--fps must be a number from 1 to 60")
+                return .Err(2u8)
+            }
+            i += 2
+        } else if a == "--seconds" {
+            let .Some(v) = args.get_cloned(i + 1) else {
+                burst.clip.usage(plain)
+                return .Err(2u8)
+            }
+            seconds = try { std.num.parse_i32(v)? } catch { _ => {
+                burst.clip.err(plain, "--seconds must be a number from 1 to 300")
+                return .Err(2u8)
+            } }
+            if seconds < 1 || seconds > 300 {
+                burst.clip.err(plain, "--seconds must be a number from 1 to 300")
+                return .Err(2u8)
+            }
+            i += 2
+        } else if a == "--help" || a == "-h" {
+            burst.clip.usage(plain)
+            return .Err(0u8)
+        } else {
+            burst.clip.err(plain, "unknown option: $a")
+            burst.clip.usage(plain)
+            return .Err(2u8)
+        }
+    }
+    .Ok(burst.clip.Opts { out, fps, seconds, gif })
+}
+
+/// Same selector as `shot`, duplicated because `shot.blood` is not this card's:
+/// motion repaints only dirty tiles, release or Return accepts a valid rectangle,
+/// Escape or button 3 cancels.
+priv fn burst.clip.select(mut s: burst.overlay.Session) -> Option<burst.geom.Rect> needs { bx.x11.Core, bx.x11.Shm, bx.x11.Ext, bx.x11.Libc, burst.Raw, std.Unsafe } {
+    let px = s.last_px
+    let py = s.last_py
+    let sel = burst.overlay.none()
+    let dragging = false
+    let ax = 0i32
+    let ay = 0i32
+    s.paint(sel, px, py, true)
+    let done: Option<burst.geom.Rect> = .None
+
+    while true {
+        let ev = bx.x11.Event.empty()
+        let _ = bx.x11.Core.next_event(s.display, mut ev)
+        let kind = ev.ev_type()
+
+        if kind == bx.x11.EVENT_MOTION {
+            px = std.num.clamp(ev.x_root() - s.mon.x, 0, s.mon.w - 1)
+            py = std.num.clamp(ev.y_root() - s.mon.y, 0, s.mon.h - 1)
+            if dragging {
+                sel = burst.geom.clamp_to(burst.geom.from_drag(ax, ay, px, py), s.mon_local)
+            } else {
+                sel = burst.overlay.none()
+            }
+            s.paint(sel, px, py, false)
+        } else if kind == bx.x11.EVENT_BUTTON_PRESS {
+            px = std.num.clamp(ev.x_root() - s.mon.x, 0, s.mon.w - 1)
+            py = std.num.clamp(ev.y_root() - s.mon.y, 0, s.mon.h - 1)
+            if ev.button() == 1 {
+                dragging = true
+                ax = px
+                ay = py
+                sel = burst.overlay.none()
+                s.paint(sel, px, py, false)
+            } else if ev.button() == 3 {
+                break
+            }
+        } else if kind == bx.x11.EVENT_BUTTON_RELEASE {
+            px = std.num.clamp(ev.x_root() - s.mon.x, 0, s.mon.w - 1)
+            py = std.num.clamp(ev.y_root() - s.mon.y, 0, s.mon.h - 1)
+            if dragging && ev.button() == 1 {
+                sel = burst.geom.clamp_to(burst.geom.from_drag(ax, ay, px, py), s.mon_local)
+                if burst.geom.valid_shot(sel) {
+                    done = .Some(sel)
+                }
+                break
+            }
+        } else if kind == bx.x11.EVENT_KEY_PRESS {
+            let key = bx.x11.Core.lookup_keysym(ev, 0)
+            if key == bx.x11.XK_ESCAPE {
+                break
+            } else if key == bx.x11.XK_RETURN {
+                if burst.geom.valid_shot(sel) {
+                    done = .Some(sel)
+                    break
+                }
+            }
+        } else if kind == bx.x11.EVENT_EXPOSE {
+            s.paint(sel, px, py, true)
+        }
+    }
+    done
+}
+
+/// `--out DIR` or `$HOME/Pictures/screenshots/clips`.
+priv fn burst.clip.folder(move out: Option<str>) -> str needs { std.sys.Env } {
+    match out {
+        .Some(value) => value,
+        .None => match std.sys.Env.var("HOME") {
+            .Some(home) => std.path.join(home, "Pictures/screenshots/clips"),
+            .None => "Pictures/screenshots/clips",
+        },
+    }
+}
+
+/// `clip-YYYY-MM-DD_HH:MM:SS`, the shared stem of the WebM and optional GIF.
+priv fn burst.clip.stem() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let dt = std.time.local(std.sys.Clock.wall())?
+    "clip-${std.time.format_civil(dt, "%F_%T")}"
+}
+
+/// Record `w x h` at root `(x, y)` for `seconds` at `fps` into `path`. ffmpeg
+/// inherits our stderr so its own errors stay visible; one progress line is
+/// printed per recorded second.
+priv fn burst.clip.record(path: str, display: str, x: i32, y: i32, w: i32, h: i32, fps: i32, seconds: i32, plain: bool) -> bool needs { std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-hide_banner")
+    std.sys.arg(mut cmd, "-loglevel")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "x11grab")
+    std.sys.arg(mut cmd, "-draw_mouse")
+    std.sys.arg(mut cmd, "0")
+    std.sys.arg(mut cmd, "-framerate")
+    std.sys.arg(mut cmd, "${fps}")
+    std.sys.arg(mut cmd, "-video_size")
+    std.sys.arg(mut cmd, "${w}x${h}")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, "${display}+${x}+${y}")
+    std.sys.arg(mut cmd, "-t")
+    std.sys.arg(mut cmd, "${seconds}")
+    std.sys.arg(mut cmd, "-c:v")
+    std.sys.arg(mut cmd, "libvpx-vp9")
+    std.sys.arg(mut cmd, "-b:v")
+    std.sys.arg(mut cmd, "0")
+    std.sys.arg(mut cmd, "-crf")
+    std.sys.arg(mut cmd, "32")
+    std.sys.arg(mut cmd, "-pix_fmt")
+    std.sys.arg(mut cmd, "yuv420p")
+    std.sys.arg(mut cmd, "-an")
+    std.sys.arg(mut cmd, path)
+
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch { _ => return false }
+
+    let i = 1i32
+    while i <= seconds {
+        std.sys.Clock.sleep(std.time.seconds(1))
+        let line = if plain {
+            "recording ${i}/${seconds}s"
+        } else {
+            "● recording ${i}/${seconds}s"
+        }
+        std.sys.Stdio.eprintln(line)
+        i += 1
+    }
+
+    let exit = try { child.wait()? } catch { _ => return false }
+    match exit {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+}
+
+/// Transcode the recorded WebM to GIF with a generated palette.
+priv fn burst.clip.convert_gif(webm: str, gif: str, fps: i32) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-hide_banner")
+    std.sys.arg(mut cmd, "-loglevel")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, webm)
+    std.sys.arg(mut cmd, "-vf")
+    std.sys.arg(mut cmd, "fps=${fps},scale=trunc(iw/2)*2:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse")
+    std.sys.arg(mut cmd, gif)
+
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch { _ => return false }
+    let exit = try { child.wait()? } catch { _ => return false }
+    match exit {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+}
+
+pub fn burst.clip.usage(plain: bool) needs { std.sys.Stdio } {
+    let text = "usage: burst clip [--out DIR] [--fps N] [--seconds N] [--gif] [--plain]\nkeys: drag to select, Escape or right-click cancels; recording stops after --seconds\n"
+    std.sys.Stdio.eprintln(text)
+}
+
+pub fn burst.clip.err(plain: bool, msg: str) needs { std.sys.Stdio } {
+    if plain {
+        std.sys.Stdio.eprintln("ERROR: $msg")
+    } else {
+        std.sys.Stdio.eprintln("❗ $msg")
+    }
+}
+
+pub fn burst.clip.warn(plain: bool, msg: str) needs { std.sys.Stdio } {
+    if plain {
+        std.sys.Stdio.eprintln("WARN: $msg")
+    } else {
+        std.sys.Stdio.eprintln("⚠️ $msg")
+    }
+}

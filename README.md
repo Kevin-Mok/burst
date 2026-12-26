@@ -7,7 +7,8 @@ drawn crosshair instead of the system pointer.
 ## Build
 
 Needs Blood `0.0.23`, `libX11`, `libXext`, `libXinerama`, `libXfixes`, and at
-runtime `xclip` (clipboard) plus `xdotool` and `maim` for the e2e check.
+runtime `xclip` (clipboard), `ffmpeg` (clip recording and GIF), plus `xdotool`,
+`maim`, and `ffprobe` for the e2e checks.
 
 ```sh
 blood pkg lock
@@ -78,5 +79,43 @@ so a busy server raises it for every client (the scratch probe included).
 
 ## clip
 
-`burst clip` is the next card (`clip.blood`); this build answers it with the
-usage line and exit 2.
+```sh
+burst clip [--out DIR] [--fps N] [--seconds N] [--gif] [--plain]
+```
+
+Drag the same frozen-screen rectangle, release, and burst records that screen
+region with `ffmpeg`'s `x11grab` for `--seconds` (default 5, 1..300) at `--fps`
+(default 15, 1..60). The result is
+`clip-YYYY-MM-DD_HH:MM:SS.webm` (VP9, CRF 32, no audio) in
+`$HOME/Pictures/screenshots/clips`, or `--out DIR`. `--gif` additionally writes a
+same-stem `.gif` with a generated palette at `min(fps, 10)` frames per second.
+
+Selection keys are the same as `shot` (left drag, release or Return, Escape or
+right click to cancel). The overlay is unmapped before ffmpeg starts, so the
+recording never contains burst's dashed border or crosshair. While recording,
+stderr gets one line per second:
+
+```text
+● recording 3/5s
+```
+
+stdout carries exactly one result line:
+
+```text
+✅ saved: ~/Pictures/screenshots/clips/clip-2026-12-26_17:37:49.webm (120x80) 1s
+```
+
+`--plain` (or `CLI_PLAIN=1`) writes `saved <path> <w>x<h> <seconds>s` and uses
+`ERROR:`/`WARN:` on stderr. Recording stops after `--seconds`; there is no global
+stop hotkey yet, and a cancelled selection writes no files.
+
+### End-to-end check
+
+```sh
+bash scripts/e2e-clip.sh
+```
+
+Builds if needed, drags `2200,300 -> 2480,460` with xdotool, records 1 second at
+10 fps with `--gif`, then asserts both files exist and exceed 1 KB and that
+`ffprobe` reports the WebM as `280,160`. Run it on the live `:1` desktop; it moves
+the pointer.

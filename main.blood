@@ -23,6 +23,9 @@ priv fn dispatch() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std
     if verb == "shot" {
         return burst.shot.run(args, plain)
     }
+    if verb == "clip" {
+        return burst.clip.run(args, plain)
+    }
     usage()
     2
 }
