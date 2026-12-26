@@ -1,0 +1,193 @@
+namespace burst
+
+/// Dim level for pixels outside the selection: `out = (src * 140 + 128) / 256`,
+/// i.e. about 55% brightness with rounding, never a float multiply.
+pub const burst.frame.DIM_NUM: u32 = 140
+
+/// Thickness in pixels of the solid black line on the selection edge.
+pub const burst.frame.BORDER_OUTER: i32 = 1
+
+/// Border band depth inside the selection: the black edge at inset 0 and the
+/// dashed white line at inset 1.
+pub const burst.frame.BORDER_INNER: i32 = 2
+
+/// Crosshair arm length: each arm spans `2 * ARM + 1` pixels.
+pub const burst.frame.CROSSHAIR_ARM: i32 = 7
+
+priv const burst.frame.DASH_PERIOD: i32 = 10
+priv const burst.frame.DASH_ON: i32 = 6
+
+/// Byte offset of pixel `(x, y)` in a frame whose rows are `stride` bytes.
+pub fn burst.frame.off(x: i32, y: i32, stride: i64) -> u64 {
+    (y.to_i64() * stride + x.to_i64() * 4i64).to_u64()
+}
+
+/// One channel of a dimmed pixel, computed exactly as the plan states.
+pub fn burst.frame.dim(c: u8) -> u8 {
+    ((c.to_u32() * burst.frame.DIM_NUM + 128u32) / 256u32).to_u8()
+}
+
+/// Compose the whole monitor: `compose_rect` with the rect covering all of it.
+pub fn burst.frame.compose(src: [u8], stride: i64, mon_w: i32, mon_h: i32, mut out: [u8], sel_x: i32, sel_y: i32, sel_w: i32, sel_h: i32, cross_x: i32, cross_y: i32) {
+    burst.frame.compose_rect(src, stride, mon_w, mon_h, mut out, 0, 0, mon_w, mon_h, sel_x, sel_y, sel_w, sel_h, cross_x, cross_y)
+}
+
+/// Composite the rectangle `(rx, ry, rw, rh)` into `out`, reading the frozen
+/// snapshot `src`. Both buffers are full monitor frames; only the requested
+/// rect is written, so a tile repaint never touches the rest of the frame.
+///
+/// Each pixel starts as the snapshot, dimmed unless it is inside the selection.
+/// A selection then gets a black 1px edge with a dashed white line at inset 1,
+/// and finally a crosshair is drawn at `(cross_x, cross_y)`; `cross_x < 0`,
+/// `cross_y < 0` or a centre off the monitor means no crosshair.
+pub fn burst.frame.compose_rect(src: [u8], stride: i64, mon_w: i32, mon_h: i32, mut out: [u8], rx: i32, ry: i32, rw: i32, rh: i32, sel_x: i32, sel_y: i32, sel_w: i32, sel_h: i32, cross_x: i32, cross_y: i32) {
+    if rw <= 0 || rh <= 0 { return }
+    let bx0 = std.num.max(rx, 0)
+    let by0 = std.num.max(ry, 0)
+    let bx1 = std.num.min(rx + rw, mon_w)
+    let by1 = std.num.min(ry + rh, mon_h)
+    if bx1 <= bx0 || by1 <= by0 { return }
+
+    let has_sel = sel_w > 0 && sel_h > 0
+    let sel_x1 = sel_x + sel_w
+    let sel_y1 = sel_y + sel_h
+
+    let y = by0
+    while y < by1 {
+        let x = bx0
+        while x < bx1 {
+            let i = burst.frame.off(x, y, stride)
+            let inside = has_sel && x >= sel_x && x < sel_x1 && y >= sel_y && y < sel_y1
+            if inside {
+                out[i] = src[i]
+                out[i + 1u64] = src[i + 1u64]
+                out[i + 2u64] = src[i + 2u64]
+                out[i + 3u64] = src[i + 3u64]
+            } else {
+                out[i] = burst.frame.dim(src[i])
+                out[i + 1u64] = burst.frame.dim(src[i + 1u64])
+                out[i + 2u64] = burst.frame.dim(src[i + 2u64])
+                // The X byte is padding; it stays as the snapshot had it.
+                out[i + 3u64] = src[i + 3u64]
+            }
+            x += 1
+        }
+        y += 1
+    }
+
+    if has_sel {
+        burst.frame.border(mut out, stride, bx0, by0, bx1, by1, sel_x, sel_y, sel_w, sel_h)
+    }
+    if cross_x >= 0 && cross_y >= 0 && cross_x < mon_w && cross_y < mon_h {
+        burst.frame.cross(mut out, stride, bx0, by0, bx1, by1, cross_x, cross_y)
+    }
+}
+
+/// Crop `(x, y, w, h)` of the BGRX snapshot as straight RGBA, alpha 255.
+pub fn burst.frame.crop_rgba(src: [u8], stride: i64, x: i32, y: i32, w: i32, h: i32) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    if w <= 0 || h <= 0 { return out }
+    let yy = 0
+    while yy < h {
+        let xx = 0
+        while xx < w {
+            let i = burst.frame.off(x + xx, y + yy, stride)
+            out.push(src[i + 2u64])
+            out.push(src[i + 1u64])
+            out.push(src[i])
+            out.push(255u8)
+            xx += 1
+        }
+        yy += 1
+    }
+    out
+}
+
+/// Write one pixel when it falls inside the compose rect; anything outside is
+/// dropped, which is how tiles, edges and crosshair arms clip.
+priv fn burst.frame.put(mut out: [u8], stride: i64, x: i32, y: i32, bx0: i32, by0: i32, bx1: i32, by1: i32, r: u8, g: u8, b: u8) {
+    if x < bx0 || x >= bx1 || y < by0 || y >= by1 { return }
+    let i = burst.frame.off(x, y, stride)
+    out[i] = b
+    out[i + 1u64] = g
+    out[i + 2u64] = r
+    out[i + 3u64] = 0u8
+}
+
+priv fn burst.frame.solid_row(mut out: [u8], stride: i64, x0: i32, x1: i32, y: i32, bx0: i32, by0: i32, bx1: i32, by1: i32, r: u8, g: u8, b: u8) {
+    let x = std.num.max(x0, bx0)
+    let xe = std.num.min(x1, bx1)
+    while x < xe {
+        burst.frame.put(mut out, stride, x, y, bx0, by0, bx1, by1, r, g, b)
+        x += 1
+    }
+}
+
+priv fn burst.frame.solid_col(mut out: [u8], stride: i64, y0: i32, y1: i32, x: i32, bx0: i32, by0: i32, bx1: i32, by1: i32, r: u8, g: u8, b: u8) {
+    let y = std.num.max(y0, by0)
+    let ye = std.num.min(y1, by1)
+    while y < ye {
+        burst.frame.put(mut out, stride, x, y, bx0, by0, bx1, by1, r, g, b)
+        y += 1
+    }
+}
+
+/// Horizontal dashed white line; `phase` is the selection edge x so each edge's
+/// dash starts at its own origin.
+priv fn burst.frame.dash_row(mut out: [u8], stride: i64, x0: i32, x1: i32, y: i32, phase: i32, bx0: i32, by0: i32, bx1: i32, by1: i32) {
+    let x = std.num.max(x0, bx0)
+    let xe = std.num.min(x1, bx1)
+    while x < xe {
+        if (x - phase) % burst.frame.DASH_PERIOD < burst.frame.DASH_ON {
+            burst.frame.put(mut out, stride, x, y, bx0, by0, bx1, by1, 255u8, 255u8, 255u8)
+        }
+        x += 1
+    }
+}
+
+/// Vertical dashed white line; `phase` is the selection edge y.
+priv fn burst.frame.dash_col(mut out: [u8], stride: i64, y0: i32, y1: i32, x: i32, phase: i32, bx0: i32, by0: i32, bx1: i32, by1: i32) {
+    let y = std.num.max(y0, by0)
+    let ye = std.num.min(y1, by1)
+    while y < ye {
+        if (y - phase) % burst.frame.DASH_PERIOD < burst.frame.DASH_ON {
+            burst.frame.put(mut out, stride, x, y, bx0, by0, bx1, by1, 255u8, 255u8, 255u8)
+        }
+        y += 1
+    }
+}
+
+/// Selection border, all inside the selection: dashed white at inset 1 drawn
+/// first, then the solid black 1px edge so the corners stay black.
+priv fn burst.frame.border(mut out: [u8], stride: i64, bx0: i32, by0: i32, bx1: i32, by1: i32, sel_x: i32, sel_y: i32, sel_w: i32, sel_h: i32) {
+    let inset = burst.frame.BORDER_INNER - 1
+    let lx = sel_x + inset
+    let rx = sel_x + sel_w - inset
+    let ty = sel_y + inset
+    let by = sel_y + sel_h - inset
+    burst.frame.dash_row(mut out, stride, lx, rx, ty, sel_x, bx0, by0, bx1, by1)
+    burst.frame.dash_row(mut out, stride, lx, rx, by - 1, sel_x, bx0, by0, bx1, by1)
+    burst.frame.dash_col(mut out, stride, ty, by, lx, sel_y, bx0, by0, bx1, by1)
+    burst.frame.dash_col(mut out, stride, ty, by, rx - 1, sel_y, bx0, by0, bx1, by1)
+    burst.frame.solid_row(mut out, stride, sel_x, sel_x + sel_w, sel_y, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
+    burst.frame.solid_row(mut out, stride, sel_x, sel_x + sel_w, sel_y + sel_h - 1, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
+    burst.frame.solid_col(mut out, stride, sel_y, sel_y + sel_h, sel_x, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
+    burst.frame.solid_col(mut out, stride, sel_y, sel_y + sel_h, sel_x + sel_w - 1, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
+}
+
+/// White plus with a 1px black band above and below the horizontal arm and left
+/// and right of the vertical arm. Bands are drawn first so the plus crossings
+/// stay white.
+priv fn burst.frame.cross(mut out: [u8], stride: i64, bx0: i32, by0: i32, bx1: i32, by1: i32, cx: i32, cy: i32) {
+    let arm = burst.frame.CROSSHAIR_ARM
+    let x0 = cx - arm
+    let x1 = cx + arm + 1
+    let y0 = cy - arm
+    let y1 = cy + arm + 1
+    burst.frame.solid_row(mut out, stride, x0, x1, cy - 1, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
+    burst.frame.solid_row(mut out, stride, x0, x1, cy + 1, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
+    burst.frame.solid_col(mut out, stride, y0, y1, cx - 1, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
+    burst.frame.solid_col(mut out, stride, y0, y1, cx + 1, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
+    burst.frame.solid_row(mut out, stride, x0, x1, cy, bx0, by0, bx1, by1, 255u8, 255u8, 255u8)
+    burst.frame.solid_col(mut out, stride, y0, y1, cx, bx0, by0, bx1, by1, 255u8, 255u8, 255u8)
+}

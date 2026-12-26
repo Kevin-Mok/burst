@@ -1,0 +1,313 @@
+namespace burst
+
+// Pure compositor tests for `frame.blood`. Every frame below is a 20x12 monitor:
+// pixel (x, y) has B = x*8, G = y*16, R = 200, X = x+y, so tests can recompute
+// the untouched and dimmed values instead of hard-coding magic numbers.
+// Frame bytes are [u8; 960] on the stack, stride = 80.
+
+priv const W: i32 = 20
+priv const H: i32 = 12
+priv const STRIDE: i64 = 80i64
+priv const LEN: u64 = 960u64
+
+/// The known source byte for channel `o` at `(x, y)`.
+priv fn burst.frame_tests.src_byte(x: i32, y: i32, o: u64) -> u8 {
+    if o == 0u64 { return (x * 8).to_u32().to_u8() }
+    if o == 1u64 { return (y * 16).to_u32().to_u8() }
+    if o == 2u64 { return 200u8 }
+    (x + y).to_u32().to_u8()
+}
+
+priv fn burst.frame_tests.fill(mut buf: [u8], w: i32, h: i32) {
+    let stride = (w * 4).to_i64()
+    let y = 0
+    while y < h {
+        let x = 0
+        while x < w {
+            let i = burst.frame.off(x, y, stride)
+            buf[i] = burst.frame_tests.src_byte(x, y, 0u64)
+            buf[i + 1u64] = burst.frame_tests.src_byte(x, y, 1u64)
+            buf[i + 2u64] = burst.frame_tests.src_byte(x, y, 2u64)
+            buf[i + 3u64] = burst.frame_tests.src_byte(x, y, 3u64)
+            x += 1
+        }
+        y += 1
+    }
+}
+
+/// Byte `o` of the pixel at `(x, y)`.
+priv fn burst.frame_tests.at(buf: [u8], x: i32, y: i32, o: u64) -> u8 {
+    buf[burst.frame.off(x, y, STRIDE) + o]
+}
+
+priv fn burst.frame_tests.white(buf: [u8], x: i32, y: i32) -> bool {
+    burst.frame_tests.at(buf, x, y, 0u64) == 255u8
+        && burst.frame_tests.at(buf, x, y, 1u64) == 255u8
+        && burst.frame_tests.at(buf, x, y, 2u64) == 255u8
+}
+
+priv fn burst.frame_tests.black(buf: [u8], x: i32, y: i32) -> bool {
+    burst.frame_tests.at(buf, x, y, 0u64) == 0u8
+        && burst.frame_tests.at(buf, x, y, 1u64) == 0u8
+        && burst.frame_tests.at(buf, x, y, 2u64) == 0u8
+}
+
+/// The pixel a compositor must produce outside any selection, before borders.
+priv fn burst.frame_tests.dimmed(x: i32, y: i32, o: u64) -> u8 {
+    burst.frame.dim(burst.frame_tests.src_byte(x, y, o))
+}
+
+test "dim is the exact fixed-point reduction at both ends" {
+    assert burst.frame.dim(0u8) == 0u8
+    assert burst.frame.dim(255u8) == 139u8
+    assert burst.frame.dim(200u8) == 109u8
+}
+
+test "no selection dims every pixel and keeps the X byte" {
+    let src: [u8; 960] = [0; 960]
+    let out: [u8; 960] = [0; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    burst.frame.compose(src, STRIDE, W, H, mut out, 0, 0, 0, 0, -1, -1)
+    let y = 0
+    let seen: u32 = 0u32
+    while y < H {
+        let x = 0
+        while x < W {
+            assert burst.frame_tests.at(out, x, y, 0u64) == burst.frame_tests.dimmed(x, y, 0u64)
+            assert burst.frame_tests.at(out, x, y, 1u64) == burst.frame_tests.dimmed(x, y, 1u64)
+            assert burst.frame_tests.at(out, x, y, 2u64) == burst.frame_tests.dimmed(x, y, 2u64)
+            assert burst.frame_tests.at(out, x, y, 3u64) == burst.frame_tests.src_byte(x, y, 3u64)
+            seen += 1u32
+            x += 1
+        }
+        y += 1
+    }
+    assert seen == (W * H).to_u32()
+}
+
+test "a selection keeps its interior exact and dims the outside" {
+    let src: [u8; 960] = [0; 960]
+    let out: [u8; 960] = [0; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    burst.frame.compose(src, STRIDE, W, H, mut out, 4, 3, 8, 5, -1, -1)
+    // (6, 5) is interior: byte-for-byte the source.
+    assert burst.frame_tests.at(out, 6, 5, 0u64) == burst.frame_tests.src_byte(6, 5, 0u64)
+    assert burst.frame_tests.at(out, 6, 5, 1u64) == burst.frame_tests.src_byte(6, 5, 1u64)
+    assert burst.frame_tests.at(out, 6, 5, 2u64) == burst.frame_tests.src_byte(6, 5, 2u64)
+    // (1, 1) is outside: dimmed.
+    assert burst.frame_tests.at(out, 1, 1, 0u64) == burst.frame_tests.dimmed(1, 1, 0u64)
+    assert burst.frame_tests.at(out, 1, 1, 2u64) == burst.frame_tests.dimmed(1, 1, 2u64)
+    // Just right of the selection is outside.
+    assert burst.frame_tests.at(out, 12, 5, 1u64) == burst.frame_tests.dimmed(12, 5, 1u64)
+}
+
+test "the selection edge is a solid black 1px line" {
+    let src: [u8; 960] = [0; 960]
+    let out: [u8; 960] = [0; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    // Selection 4,3 8x5 spans x 4..11 and y 3..7.
+    burst.frame.compose(src, STRIDE, W, H, mut out, 4, 3, 8, 5, -1, -1)
+    assert burst.frame_tests.black(out, 4, 3)
+    assert burst.frame_tests.black(out, 7, 3)
+    assert burst.frame_tests.black(out, 11, 3)
+    assert burst.frame_tests.black(out, 4, 5)
+    assert burst.frame_tests.black(out, 11, 5)
+    assert burst.frame_tests.black(out, 4, 7)
+    assert burst.frame_tests.black(out, 11, 7)
+    assert burst.frame_tests.black(out, 7, 7)
+    // One pixel outside the edge is not black.
+    assert !burst.frame_tests.black(out, 3, 3)
+    assert !burst.frame_tests.black(out, 12, 5)
+}
+
+test "the inner white border is dashed 6 on 4 off from each edge origin" {
+    let src: [u8; 960] = [0; 960]
+    let out: [u8; 960] = [0; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    // Selection 2,0 16x12: the black edge is the frame edge, the dash sits at
+    // inset 1 on all four sides.
+    burst.frame.compose(src, STRIDE, W, H, mut out, 2, 0, 16, 12, -1, -1)
+    assert burst.frame_tests.black(out, 2, 0)
+    assert burst.frame_tests.black(out, 17, 0)
+    assert burst.frame_tests.black(out, 2, 11)
+    assert burst.frame_tests.black(out, 17, 11)
+    // Top inner row y=1, index x-2: 0..5 on, 6..9 off.
+    assert burst.frame_tests.white(out, 3, 1)
+    assert !burst.frame_tests.white(out, 8, 1)
+    assert burst.frame_tests.at(out, 8, 1, 2u64) == burst.frame_tests.src_byte(8, 1, 2u64)
+    // Left inner column x=3, index y-0: y 6..9 off.
+    assert burst.frame_tests.white(out, 3, 5)
+    assert !burst.frame_tests.white(out, 3, 7)
+    assert burst.frame_tests.at(out, 3, 7, 1u64) == burst.frame_tests.src_byte(3, 7, 1u64)
+    // Bottom inner row y=10, right inner column x=16.
+    assert burst.frame_tests.white(out, 5, 10)
+    assert burst.frame_tests.white(out, 16, 5)
+    assert !burst.frame_tests.white(out, 8, 10)
+}
+
+test "a crosshair is a white plus with black contrast bands" {
+    let src: [u8; 960] = [0; 960]
+    let out: [u8; 960] = [0; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    burst.frame.compose(src, STRIDE, W, H, mut out, 0, 0, 0, 0, 10, 6)
+    // White core of both arms, including where they cross.
+    assert burst.frame_tests.white(out, 10, 6)
+    assert burst.frame_tests.white(out, 3, 6)
+    assert burst.frame_tests.white(out, 17, 6)
+    assert burst.frame_tests.white(out, 10, 0)
+    assert burst.frame_tests.white(out, 10, 11)
+    assert burst.frame_tests.white(out, 10, 5)
+    assert burst.frame_tests.white(out, 10, 7)
+    assert burst.frame_tests.white(out, 9, 6)
+    assert burst.frame_tests.white(out, 11, 6)
+    // Black bands above and below the horizontal arm, left and right of the
+    // vertical arm, at their outer corners too.
+    assert burst.frame_tests.black(out, 3, 5)
+    assert burst.frame_tests.black(out, 3, 7)
+    assert burst.frame_tests.black(out, 17, 5)
+    assert burst.frame_tests.black(out, 9, 5)
+    assert burst.frame_tests.black(out, 11, 5)
+    assert burst.frame_tests.black(out, 9, 7)
+    assert burst.frame_tests.black(out, 11, 7)
+    // One pixel outside both is untouched by the crosshair.
+    assert burst.frame_tests.at(out, 2, 6, 2u64) == burst.frame_tests.dimmed(2, 6, 2u64)
+    assert burst.frame_tests.at(out, 18, 6, 2u64) == burst.frame_tests.dimmed(18, 6, 2u64)
+}
+
+test "a crosshair at the frame corner is clipped, not out of bounds" {
+    let src: [u8; 960] = [0; 960]
+    let out: [u8; 960] = [0; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    burst.frame.compose(src, STRIDE, W, H, mut out, 0, 0, 0, 0, 0, 0)
+    assert burst.frame_tests.white(out, 0, 0)
+    assert burst.frame_tests.white(out, 7, 0)
+    assert burst.frame_tests.white(out, 0, 7)
+    assert burst.frame_tests.at(out, 8, 0, 2u64) == burst.frame_tests.dimmed(8, 0, 2u64)
+    assert burst.frame_tests.at(out, 0, 8, 2u64) == burst.frame_tests.dimmed(0, 8, 2u64)
+    assert burst.frame_tests.at(out, 1, 1, 0u64) == 0u8
+}
+
+test "a crosshair outside the monitor is not drawn" {
+    let src: [u8; 960] = [0; 960]
+    let out: [u8; 960] = [0; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    burst.frame.compose(src, STRIDE, W, H, mut out, 0, 0, 0, 0, W, H)
+    let y = 0
+    while y < H {
+        let x = 0
+        while x < W {
+            assert burst.frame_tests.at(out, x, y, 1u64) == burst.frame_tests.dimmed(x, y, 1u64)
+            x += 1
+        }
+        y += 1
+    }
+    // A negative crosshair x means "no crosshair" (used for the idle state).
+    let plain: [u8; 960] = [0; 960]
+    burst.frame.compose(src, STRIDE, W, H, mut plain, 0, 0, 0, 0, -1, 6)
+    assert out[0u64] == plain[0u64]
+    assert out[LEN - 1u64] == plain[LEN - 1u64]
+}
+
+test "compose_rect writes only the requested rect, byte for byte" {
+    let src: [u8; 960] = [0; 960]
+    let full: [u8; 960] = [0; 960]
+    let part: [u8; 960] = [0xa5; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    burst.frame.compose(src, STRIDE, W, H, mut full, 4, 3, 8, 5, 10, 6)
+    burst.frame.compose_rect(src, STRIDE, W, H, mut part, 8, 4, 4, 4, 4, 3, 8, 5, 10, 6)
+    let y = 0
+    let inside_count: u32 = 0u32
+    let outside_count: u32 = 0u32
+    while y < H {
+        let x = 0
+        while x < W {
+            let inside = x >= 8 && x < 12 && y >= 4 && y < 8
+            let i = burst.frame.off(x, y, STRIDE)
+            if inside {
+                inside_count += 1u32
+                assert part[i] == full[i]
+                assert part[i + 1u64] == full[i + 1u64]
+                assert part[i + 2u64] == full[i + 2u64]
+                assert part[i + 3u64] == full[i + 3u64]
+            } else {
+                outside_count += 1u32
+                assert part[i] == 0xa5u8
+                assert part[i + 1u64] == 0xa5u8
+                assert part[i + 3u64] == 0xa5u8
+            }
+            x += 1
+        }
+        y += 1
+    }
+    assert inside_count == 16u32
+    assert outside_count == (W * H - 16).to_u32()
+}
+
+test "compose_rect clamps a rect beyond the monitor" {
+    let src: [u8; 960] = [0; 960]
+    let full: [u8; 960] = [0; 960]
+    let part: [u8; 960] = [0xa5; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    burst.frame.compose(src, STRIDE, W, H, mut full, 4, 3, 8, 5, 10, 6)
+    // 18,10 10x10 reaches past 20x12; only the 2x2 overlap may change.
+    burst.frame.compose_rect(src, STRIDE, W, H, mut part, 18, 10, 10, 10, 4, 3, 8, 5, 10, 6)
+    assert burst.frame_tests.at(part, 19, 11, 2u64) == burst.frame_tests.at(full, 19, 11, 2u64)
+    assert burst.frame_tests.at(part, 17, 11, 2u64) == 0xa5u8
+    assert burst.frame_tests.at(part, 19, 9, 2u64) == 0xa5u8
+    // Empty rect: nothing at all.
+    burst.frame.compose_rect(src, STRIDE, W, H, mut part, 4, 4, 0, 5, 4, 3, 8, 5, 10, 6)
+    assert burst.frame_tests.at(part, 4, 4, 2u64) == 0xa5u8
+}
+
+test "a 2x2 selection collapses to a black outline with no dash" {
+    let src: [u8; 960] = [0; 960]
+    let out: [u8; 960] = [0; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    burst.frame.compose(src, STRIDE, W, H, mut out, 5, 5, 2, 2, -1, -1)
+    assert burst.frame_tests.black(out, 5, 5)
+    assert burst.frame_tests.black(out, 6, 5)
+    assert burst.frame_tests.black(out, 5, 6)
+    assert burst.frame_tests.black(out, 6, 6)
+    assert !burst.frame_tests.white(out, 5, 5)
+    assert burst.frame_tests.at(out, 4, 5, 2u64) == burst.frame_tests.dimmed(4, 5, 2u64)
+    assert burst.frame_tests.at(out, 7, 5, 2u64) == burst.frame_tests.dimmed(7, 5, 2u64)
+}
+
+test "a selection larger than the monitor stays in bounds" {
+    let src: [u8; 960] = [0; 960]
+    let out: [u8; 960] = [0; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    // The caller clamps selections, but a caller bug must not write out of bounds.
+    burst.frame.compose(src, STRIDE, W, H, mut out, -5, -5, 40, 40, -1, -1)
+    assert burst.frame_tests.at(out, 0, 0, 2u64) == burst.frame_tests.src_byte(0, 0, 2u64)
+    assert burst.frame_tests.at(out, 19, 11, 2u64) == burst.frame_tests.src_byte(19, 11, 2u64)
+}
+
+test "crop_rgba reorders BGRX to RGBA with opaque alpha" {
+    let src: [u8; 960] = [0; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    let c = burst.frame.crop_rgba(src, STRIDE, 5, 4, 2, 2)
+    assert c.len() == 16u64
+    // (5,4): B=40 G=64 R=200 X=9 -> RGBA.
+    assert c[0u64] == 200u8
+    assert c[1u64] == 64u8
+    assert c[2u64] == 40u8
+    assert c[3u64] == 255u8
+    // Row-major: (5,5) is crop pixel 2, (6,5) is crop pixel 3.
+    // (5,5): B=40 G=80 R=200. (6,5): B=48 G=80 R=200.
+    assert c[8u64] == 200u8
+    assert c[9u64] == 80u8
+    assert c[10u64] == 40u8
+    assert c[11u64] == 255u8
+    assert c[12u64] == 200u8
+    assert c[13u64] == 80u8
+    assert c[14u64] == 48u8
+    assert c[15u64] == 255u8
+}
+
+test "crop_rgba of an empty rect is empty" {
+    let src: [u8; 960] = [0; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    assert burst.frame.crop_rgba(src, STRIDE, 0, 0, 0, 5).is_empty()
+    assert burst.frame.crop_rgba(src, STRIDE, 0, 0, 5, 0).is_empty()
+}
