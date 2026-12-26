@@ -411,7 +411,7 @@ Launch: `card runner plans/burst-capture.md <card-id>` (one at a time, in card o
 - [x] `frame` — `ca529a7`; 14/14 tests, `blood check` ok.
 - [x] `shot` — `e717e46`; `blood check`, 35 tests, `scripts/e2e-shot.sh` pass; exec-to-grab median 8.06 ms under `scripts/latency.py` in a quiet rerun (7.25-22.56 ms), vs maim baseline 21.6-45.2 ms. Worker's first run showed 125-563 ms during machine contention; reproduced quiet.
 - [x] `clip` — `95e6d54`; `blood check`, `scripts/e2e-clip.sh` (`280,160 webm + gif`) and `scripts/e2e-shot.sh` pass; odd 101x101 drag verified OK (ffprobe `101,101`, exit 0), so the worker's yuv420p worry did not reproduce; 200 ms pause after overlay close keeps burst out of the first frame.
-- [ ] `border-outside` (running; border must sit outside the selection)
+- [x] `border-outside` — `8a64fc4`; border now outside selection (white dash 1px out, black outline 2px out), interior byte-exact; `blood test` 39 passed; `scripts/e2e-shot.sh` and `scripts/e2e-clip.sh` pass; installed binary rebuilt 18:41. Live hold-drag check: inside edge pixel (2300,200) stayed `201,202,207` (same as before drag); dash at x=2299, black ring x=2298; saved PNG equals pre-drag interior (13 differing bytes during drag were a live cursor blink, not border).
 - [x] `wire-i3` — `75df594` + fix `d1e963c` (`--help`/`-h` exit 0, README, install smoke check). Live: `Print` runs `burst shot` (saved 120x80 PNG to `~/Pictures/screenshots/desktop/unsorted`, clipboard target `image/png`); `Shift+Print` runs `burst clip` (new VP9 100x80 WebM in `~/Pictures/screenshots/clips`). `Mod1+Print` was swallowed before i3 (throwaway touch bindings proved Mod1+Print dead, Shift+Print and Mod4+Print fire), so clip binds to `Shift+Print`.
 
 ## Evidence
@@ -420,6 +420,7 @@ Launch: `card runner plans/burst-capture.md <card-id>` (one at a time, in card o
 - `frame`: `blood test frame.blood --engine vm` → `picked=14 passed=14 failed=0`, exit 0; `blood check` → `ok: check`.
 - `shot`: `blood check`; `bash scripts/e2e-shot.sh` → `e2e shot: exit 0, 100 100 png, escape exit 2`; `scripts/latency.py --runs 5 -- ./burst shot` → `exec_to_grab_ms` 7.25-22.56, median 8.06 (maim baseline 21.6-45.2).
 - `clip`: `blood check`; `scripts/e2e-clip.sh` → `e2e clip: exit 0, 280,160 webm + gif`; odd 101x101 drag → exit 0, ffprobe `101,101`.
+- `border-outside`: `blood check`; `blood test` → `passed=39`; `bash scripts/e2e-shot.sh` → exit 0; `bash scripts/e2e-clip.sh` → exit 0; live `maim --hidecursor` hold-drag: selection edge pixel unchanged, white dash outside at x=sel_x-1, black ring x=sel_x-2; saved PNG interior equals pre-drag crop.
 - `wire-i3`: `bash scripts/install.sh && command -v burst && burst --help` → exit 0; `blood test` → `passed=35`; live i3 Print → PNG 120x80 + clipboard `image/png`; live i3 Shift+Print → WebM vp9 100x80. The host dotfiles binding change is outside this repository.
 
 ## Shot pitfalls (verified in scratch probes)
