@@ -113,7 +113,7 @@ primitives. Every repaint recomposes a tile from the snapshot copy and pushes it
 | `frame` | `frame.blood`, `frame_tests.blood` | geom | `blood check && blood test frame.blood --engine vm` |
 | `shot` | `overlay.blood`, `shot.blood`, `output.blood`, `main.blood`, `scripts/e2e-shot.sh`, `README.md` | geom, frame | `blood check && blood test && bash scripts/e2e-shot.sh` |
 | `clip` | `clip.blood`, `main.blood`, `scripts/e2e-clip.sh`, `README.md` | shot | `blood check && bash scripts/e2e-clip.sh` |
-| `wire-i3` | `scripts/install.sh`, `README.md`, `the i3 config template` | shot, clip | `grep -n 'burst' ~/.config/i3/config && command -v burst` |
+| `wire-i3` | `scripts/install.sh`, `README.md` | shot, clip | `bash scripts/install.sh && command -v burst && burst --help` |
 
 Workers may not touch `x11.blood`, `package.blood`, `package.lock`, `plans/`, `prompts/`, or
 `scripts/latency.py`. Report any needed change there instead of editing.
@@ -330,27 +330,30 @@ dragged rectangle to WebM and optionally GIF.
 
 ### Card `wire-i3`
 
-**Goal:** Print key runs burst; binary installed on PATH.
+**Goal:** installable binary; dotfiles repo binding is done by the orchestrator afterwards so
+unrelated dirty files there are never staged.
 
-**Files:** `scripts/install.sh`, `README.md`,
-`the i3 config template` (separate repo). Forbidden: everything
-else in burst.
+**Files:** `scripts/install.sh`, `README.md`. Forbidden: dotfiles repo, `plans/`, everything else.
 
 **Steps:**
-1. `scripts/install.sh`: build `blood build burst.main -o ./burst`, install to
-   `$HOME/.local/bin/burst` (mkdir -p, `install -m 0755`), run `./burst shot --help` or print version. Must be idempotent, `set -euo pipefail`.
-2. In `dotfiles repo/dot_config/i3/config.tmpl` change only the region binding line 137
-   `bindsym Print --release exec --no-startup-id a generic region screenshot script region` to
-   `bindsym Print --release exec --no-startup-id ~/.local/bin/burst shot`. Leave the
-   window/commented scrot lines unchanged. Add one line for clip on
-   `bindsym $mod+Print --release exec --no-startup-id ~/.local/bin/burst clip` (verify no
-   existing binding uses that combo: `grep -n 'Print' ~/.config/i3/config`).
-3. Commit and push the dotfiles repo change per that repo's rules (fetch-rebase-push), run
-   `refresh-config` so `~/.config/i3/config` updates, then `i3-msg reload`.
-4. Verify `grep -n 'burst' ~/.config/i3/config` shows Print and $mod+Print.
+1. `scripts/install.sh` (`set -euo pipefail`, executable): require `blood`, build
+   `blood build burst.main -o ./burst`, verify `./burst` exists, `mkdir -p "$HOME/.local/bin"`,
+   `install -m 0755 ./burst "$HOME/.local/bin/burst"`, print `installed: $HOME/.local/bin/burst`
+   (plain, e2e-friendly), run `"$HOME/.local/bin/burst" --help >/dev/null 2>&1` and exit 0.
+   Idempotent. Working directory = repo root regardless of where it is called from.
+2. `README.md`: add an Install section (`bash scripts/install.sh`, binary at
+   `~/.local/bin/burst`; i3 binding `bindsym Print --release exec --no-startup-id ~/.local/bin/burst shot`
+   and `bindsym $mod+Print --release exec --no-startup-id ~/.local/bin/burst clip`).
+3. Run `bash scripts/install.sh` and the done-check.
 
-**Done-check:** `bash scripts/install.sh && command -v burst && grep -n 'burst' ~/.config/i3/config` exits 0.
-**Commit:** `feat: install burst binary and wire Print key` (dotfiles repo separately: `feat(i3): use burst for Print region capture`).
+**Done-check:** `bash scripts/install.sh && command -v burst && burst --help` exits 0 and prints the usage.
+**Commit:** `feat: install burst binary and wire Print key`
+
+**Orchestrator follow-up (not a worker card):** edit only line 137 of
+`the i3 config template` (`a generic region screenshot script region` →
+`~/.local/bin/burst shot`), add `bindsym $mod+Print --release exec --no-startup-id ~/.local/bin/burst clip`,
+stage only that file among the existing dirty files, commit/push in dotfiles repo, run
+`fish -c refresh-config`, `i3-msg reload`, and verify `grep burst ~/.config/i3/config`.
 
 ---
 
@@ -376,8 +379,8 @@ Launch: `card runner plans/burst-capture.md <card-id>` (one at a time, in card o
 - [x] `geom` — `ba8e7db`; 21/21 tests, `blood check` ok; tiles rule = push tile iff its intersection with old differs from its intersection with new; tiles are `mon`-relative.
 - [x] `frame` — `ca529a7`; 14/14 tests, `blood check` ok.
 - [x] `shot` — `e717e46`; `blood check`, 35 tests, `scripts/e2e-shot.sh` pass; exec-to-grab median 8.06 ms under `scripts/latency.py` in a quiet rerun (7.25-22.56 ms), vs maim baseline 21.6-45.2 ms. Worker's first run showed 125-563 ms during machine contention; reproduced quiet.
-- [ ] `clip` (running)
-- [ ] `wire-i3`
+- [x] `clip` — `95e6d54`; `blood check`, `scripts/e2e-clip.sh` (`280,160 webm + gif`) and `scripts/e2e-shot.sh` pass; odd 101x101 drag verified OK (ffprobe `101,101`, exit 0), so the worker's yuv420p worry did not reproduce; 200 ms pause after overlay close keeps burst out of the first frame.
+- [ ] `wire-i3` (running)
 
 ## Evidence
 
