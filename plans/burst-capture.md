@@ -109,8 +109,8 @@ primitives. Every repaint recomposes a tile from the snapshot copy and pushes it
 
 | Card | Owned files | Depends on | Done-check |
 |---|---|---|---|
-| `geom` | `geom.blood`, `geom_tests.blood` | — | `blood check && blood test geom` |
-| `frame` | `frame.blood`, `frame_tests.blood` | geom | `blood check && blood test frame` |
+| `geom` | `geom.blood`, `geom_tests.blood` | — | `blood check && blood test geom.blood --engine vm` |
+| `frame` | `frame.blood`, `frame_tests.blood` | geom | `blood check && blood test frame.blood --engine vm` |
 | `shot` | `overlay.blood`, `shot.blood`, `output.blood`, `main.blood`, `scripts/e2e-shot.sh`, `README.md` | geom, frame | `blood check && blood test && bash scripts/e2e-shot.sh` |
 | `clip` | `clip.blood`, `main.blood`, `scripts/e2e-clip.sh`, `README.md` | shot | `blood check && bash scripts/e2e-clip.sh` |
 | `wire-i3` | `scripts/install.sh`, `README.md`, `the i3 config template` | shot, clip | `grep -n 'burst' ~/.config/i3/config && command -v burst` |
@@ -137,7 +137,7 @@ pub fn burst.geom.hit_crosshair(px: i32, py: i32, mon: burst.geom.Rect) -> burst
 pub fn burst.geom.tiles(old: burst.geom.Rect, new: burst.geom.Rect, mon: burst.geom.Rect, tile: i32) -> Vec<[i32; 4]>
 ```
 
-`tiles`: `[x, y, w, h]` rectangles in monitor-local coordinates, `tile` = tile edge
+`tiles`: `[x, y, w, h]` rectangles in coordinates relative to `mon` origin (as implemented by card `geom`: root-local `sel` with `mon` at (0,0) gives local tiles), `tile` = tile edge
 (e.g. 64; `tile <= 0` treated as 64), covering every tile that intersects the symmetric
 difference of `old` and `new` where an empty rect (`w <= 0 || h <= 0`) means "no selection".
 A tile is included when it overlaps `old` or `new` (within `mon`) and is not fully inside
@@ -152,10 +152,10 @@ to `mon` by the caller; if not, clamp them inside `tiles`.
    x in {0,64} and y in {0,64}; growth right edge adds only the newly covered column tiles;
    shrink removes only tiles outside new; all tiles lie inside mon and no tile is fully inside
    old∩new.
-2. `blood test geom` first for RED. Then implement until GREEN.
+2. `blood test geom.blood` first for RED (`geom` is not a valid target in Blood 0.0.23; `--engine vm` forces a fresh run). Then implement until GREEN.
 3. Finish with `blood check`.
 
-**Done-check:** `blood check && blood test geom` exits 0, tests listed and passing.
+**Done-check:** `blood check && blood test geom.blood --engine vm` exits 0, `passed=21`. (Observed in card `geom`: `listed=0 picked=21 executed=21 passed=21`, exit 0.)
 **Commit:** `feat: add capture geometry and dirty-tile planner`
 
 ### Card `frame`
@@ -204,7 +204,7 @@ the requested rect, so tiles never recompose the whole monitor.
    crop RGBA channel order and alpha.
 2. Implement to GREEN, then `blood check`.
 
-**Done-check:** `blood check && blood test frame` exits 0.
+**Done-check:** `blood check && blood test frame.blood --engine vm` exits 0, all tests passed.
 **Commit:** `feat: composite dim, dashed border, crosshair, and RGBA crop`
 
 ### Card `shot`
@@ -363,3 +363,15 @@ else in burst.
 Shared template in `prompts/burst-cards.md` (metaprompt eight sections, `{{card_id}}` etc.).
 Launch: `card runner plans/burst-capture.md <card-id>` (one at a time, in card order).
 
+
+## Progress
+
+- [x] `geom` — `ba8e7db`; 21/21 tests, `blood check` ok; tiles rule = push tile iff its intersection with old differs from its intersection with new; tiles are `mon`-relative.
+- [ ] `frame`
+- [ ] `shot`
+- [ ] `clip`
+- [ ] `wire-i3`
+
+## Evidence
+
+- `geom`: `blood test geom.blood --engine vm` → `picked=21 passed=21 failed=0`, exit 0; `blood check` → `ok: check`.
