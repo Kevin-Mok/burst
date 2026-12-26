@@ -21,10 +21,13 @@ fi
 mkdir -p "$(dirname "$DEST")"
 install -m 0755 ./burst "$DEST"
 
-# Smoke check: the installed binary must print its usage banner. Unknown verbs
-# currently exit 2 from main.blood, so the exit code is tolerated but the text
-# is not.
-USAGE_OUT=$("$DEST" --help 2>&1 || true)
+# Smoke check: `--help` must print the usage banner and exit 0.
+HELP_EXIT=0
+USAGE_OUT=$("$DEST" --help 2>&1) || HELP_EXIT=$?
+if [ "$HELP_EXIT" -ne 0 ]; then
+    echo "ERROR: installed binary's --help exited $HELP_EXIT, expected 0" >&2
+    exit 1
+fi
 case "$USAGE_OUT" in
     *"usage: burst"*) ;;
     *)

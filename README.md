@@ -27,11 +27,12 @@ bash scripts/install.sh
 
 Builds `burst.main` and installs the result as `~/.local/bin/burst` (mode `0755`).
 The script works from any directory, is safe to re-run, and fails if `blood` is
-missing or the installed binary does not print its usage banner. `~/.local/bin`
+missing or the installed binary's `--help` does not print the usage banner and
+exit `0`. `~/.local/bin`
 is on `PATH` here, so `command -v burst` resolves; i3 exec uses the absolute
-path. `burst --help` prints `usage: burst <shot|clip> [options]` on stderr and
-exits `2`, because unknown verbs share the bad-usage path in `main.blood`; no
-caller depends on that exit code.
+path. `burst --help` (and `burst -h`) prints
+`usage: burst <shot|clip> [options]` on stderr and exits `0`; only genuinely
+unknown verbs exit `2`.
 
 ### i3 binding
 
