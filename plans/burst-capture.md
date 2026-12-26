@@ -355,6 +355,37 @@ unrelated dirty files there are never staged.
 stage only that file among the existing dirty files, commit/push in dotfiles repo, run
 `fish -c refresh-config`, `i3-msg reload`, and verify `grep burst ~/.config/i3/config`.
 
+### Card `border-outside`
+
+**Goal:** the selection border surrounds the captured area from outside, so nothing inside the
+selection rectangle is overdrawn and the saved PNG equals exactly the interior of the box.
+
+**Files:** `frame.blood`, `frame_tests.blood`, `geom.blood`, `geom_tests.blood`, `overlay.blood`, `README.md`.
+Forbidden: other files, `plans/`.
+
+**Contract:**
+- `frame.blood`: selection interior `[sel_x, sel_x+sel_w) x [sel_y, sel_y+sel_h)` is copied from `src`
+  byte-for-byte; no border, crosshair or dim may modify it. Border band lies outside:
+  white dashed line 1 px outside each edge at x = `sel_x-1` and `sel_x+sel_w`, y = `sel_y-1` and
+  `sel_y+sel_h`; black 1 px solid outline 2 px outside: x = `sel_x-2`, `sel_x+sel_w+1`,
+  y = `sel_y-2`, `sel_y+sel_h+1`. Dash: on when `(idx % 10) < 6`, idx from `sel_x` for top/bottom,
+  from `sel_y` for left/right. Corners and pixels beyond the monitor clip via compose_rect bounds.
+  Crosshair unchanged (drawn last; it can overlap the border only at the pointer).
+- `geom.blood`: add `pub fn burst.geom.grow(r: Rect, by: i32) -> Rect`: empty stays empty
+  (`is_empty(r)` -> same empty rect); otherwise `{x: r.x - by, y: r.y - by, w: r.w + 2*by, h: r.h + 2*by}`.
+- `overlay.blood` `paint`: selection dirty tiles use `geom.tiles(geom.grow(s.last_sel, 2), geom.grow(sel, 2), mon, 64)`
+  so the outside border band is erased and repainted on every motion.
+
+**Steps:** update `frame_tests.blood` first (RED: interior overdraw tests fail), implement border
+outward, update geom tests + grow, update overlay, rebuild `./burst`, run `bash scripts/e2e-shot.sh`,
+and do a visual check: while dragging, capture the desktop with `maim --hidecursor` and assert the
+pixel 1 inside the selection edge equals the same pixel before the drag (no border inside), and
+the white dash sits outside the selection edge. Update README (border sits outside the saved area).
+
+**Done-check:** `blood check && blood test frame.blood --engine vm && blood test geom.blood --engine vm && bash scripts/e2e-shot.sh`
+exits 0; plus repeat the `maim --hidecursor` check.
+**Commit:** `fix: draw the selection border outside the captured area`
+
 ---
 
 ## Risks and notes
@@ -380,6 +411,7 @@ Launch: `card runner plans/burst-capture.md <card-id>` (one at a time, in card o
 - [x] `frame` — `ca529a7`; 14/14 tests, `blood check` ok.
 - [x] `shot` — `e717e46`; `blood check`, 35 tests, `scripts/e2e-shot.sh` pass; exec-to-grab median 8.06 ms under `scripts/latency.py` in a quiet rerun (7.25-22.56 ms), vs maim baseline 21.6-45.2 ms. Worker's first run showed 125-563 ms during machine contention; reproduced quiet.
 - [x] `clip` — `95e6d54`; `blood check`, `scripts/e2e-clip.sh` (`280,160 webm + gif`) and `scripts/e2e-shot.sh` pass; odd 101x101 drag verified OK (ffprobe `101,101`, exit 0), so the worker's yuv420p worry did not reproduce; 200 ms pause after overlay close keeps burst out of the first frame.
+- [ ] `border-outside` (running; border must sit outside the selection)
 - [x] `wire-i3` — `75df594` + fix `d1e963c` (`--help`/`-h` exit 0, README, install smoke check). Live: `Print` runs `burst shot` (saved 120x80 PNG to `~/Pictures/screenshots/desktop/unsorted`, clipboard target `image/png`); `Shift+Print` runs `burst clip` (new VP9 100x80 WebM in `~/Pictures/screenshots/clips`). `Mod1+Print` was swallowed before i3 (throwaway touch bindings proved Mod1+Print dead, Shift+Print and Mod4+Print fire), so clip binds to `Shift+Print`.
 
 ## Evidence
