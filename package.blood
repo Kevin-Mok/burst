@@ -1,0 +1,10 @@
+Package {
+    name: "burst"
+    version: "0.1.0"
+    entry: "burst.main"
+    deps: [Dep { name: "image", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["X*", "shm*", "memcpy", "memset", "poll", "kill", "getpid"]
+        linux: Link { libs: ["X11", "Xext", "Xinerama", "Xfixes"] }
+    }
+}

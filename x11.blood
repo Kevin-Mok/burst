@@ -1,0 +1,302 @@
+namespace bx
+
+// Handles and C records. Field order and widths come from the system headers:
+// /usr/include/X11/Xlib.h, Xutil.h, extensions/XShm.h, extensions/Xinerama.h.
+// `ShmSeg`, `XID`, `Window`, pointers: `unsigned long` = 8 bytes on this machine.
+
+/// An opaque `bx.x11.Display *`. `@repr(transparent)` passes the address by value.
+@repr(transparent)
+@derive(std.Show)
+pub struct bx.x11.Display { priv raw: u64 }
+
+/// `XShmSegmentInfo` (32 bytes): shmseg, shmid, shmaddr, readOnly.
+@derive(Copy)
+@repr(C)
+pub struct bx.x11.ShmInfo {
+    shmseg: u64
+    shmid: i32
+    shmaddr: u64
+    read_only: i32
+}
+
+/// Leading fields of `bx.x11.XImage`, enough to read geometry and set `data`.
+/// Keep only integers here: a `mut` extern parameter may not carry a handle field.
+@derive(Copy)
+@repr(C)
+pub struct bx.x11.XImage {
+    width: i32
+    height: i32
+    xoffset: i32
+    format: i32
+    data: u64
+    byte_order: i32
+    bitmap_unit: i32
+    bitmap_bit_order: i32
+    bitmap_pad: i32
+    depth: i32
+    bytes_per_line: i32
+    bits_per_pixel: i32
+    red_mask: u64
+    green_mask: u64
+    blue_mask: u64
+}
+
+/// `XSetWindowAttributes` (112 bytes). Start from `bx.x11.WindowAttrs {}` and set fields.
+@derive(Copy)
+@repr(C)
+pub struct bx.x11.WindowAttrs {
+    background_pixmap: u64 = 0
+    background_pixel: u64 = 0
+    border_pixmap: u64 = 0
+    border_pixel: u64 = 0
+    bit_gravity: i32 = 0
+    win_gravity: i32 = 0
+    backing_store: i32 = 0
+    backing_planes: u64 = 0
+    backing_pixel: u64 = 0
+    save_under: i32 = 0
+    event_mask: i64 = 0
+    do_not_propagate_mask: i64 = 0
+    override_redirect: i32 = 0
+    colormap: u64 = 0
+    cursor: u64 = 0
+}
+
+/// `XVisualInfo` (64 bytes). `visual` at offset 0 is the `Visual *`.
+@derive(Copy)
+@repr(C)
+pub struct bx.x11.VisualInfo {
+    visual: u64
+    visualid: u64
+    screen: i32
+    depth: i32
+    cls: i32
+    red_mask: u64
+    green_mask: u64
+    blue_mask: u64
+    colormap_size: i32
+    bits_per_rgb: i32
+}
+
+/// `XRectangle` (8 bytes): short x, y; unsigned short width, height.
+@derive(Copy)
+@repr(C)
+pub struct bx.x11.XRect {
+    x: i16
+    y: i16
+    w: u16
+    h: u16
+}
+
+/// `XineramaScreenInfo` (12 bytes): int screen_number, then four shorts x, y, width, height.
+@derive(Copy)
+@repr(C)
+pub struct bx.x11.ScreenInfo {
+    number: i32
+    x: i16
+    y: i16
+    w: i16
+    h: i16
+}
+
+/// `XColor` (16 bytes): pixel, red, green, blue, flags, pad.
+@derive(Copy)
+@repr(C)
+pub struct bx.x11.Color {
+    pixel: u64
+    red: u16
+    green: u16
+    blue: u16
+    flags: u8
+    pad: u8
+}
+
+/// `XEvent` (24 longs, 192 bytes). Blood has no union, so read fields by offset.
+@derive(Copy)
+@repr(C)
+pub struct bx.x11.Event { words: [u64; 24] }
+
+pub fn bx.x11.Event.empty() -> bx.x11.Event {
+    bx.x11.Event { words: [0u64; 24] }
+}
+
+/// bx.x11.Event type: 2 KeyPress, 3 KeyRelease, 4 ButtonPress, 5 ButtonRelease, 6 MotionNotify, 12 Expose.
+pub fn bx.x11.Event.ev_type(e: bx.x11.Event) -> i32 {
+    (e.words[0] & 0xFFFFFFFFu64).to_i32()
+}
+
+/// bx.x11.Event window (offset 32).
+pub fn bx.x11.Event.window(e: bx.x11.Event) -> u64 {
+    e.words[4]
+}
+
+/// Pointer x relative to the event window (offset 64).
+pub fn bx.x11.Event.x(e: bx.x11.Event) -> i32 {
+    (e.words[8] & 0xFFFFFFFFu64).to_i32()
+}
+
+/// Pointer y relative to the event window (offset 68).
+pub fn bx.x11.Event.y(e: bx.x11.Event) -> i32 {
+    (e.words[8] >> 32u64).to_i32()
+}
+
+/// Pointer x in root coordinates (offset 72). Use this for selection logic.
+pub fn bx.x11.Event.x_root(e: bx.x11.Event) -> i32 {
+    (e.words[9] & 0xFFFFFFFFu64).to_i32()
+}
+
+/// Pointer y in root coordinates (offset 76).
+pub fn bx.x11.Event.y_root(e: bx.x11.Event) -> i32 {
+    (e.words[9] >> 32u64).to_i32()
+}
+
+/// Modifier mask: Shift 1, Control 4, Mod1 8 (offset 80).
+pub fn bx.x11.Event.state(e: bx.x11.Event) -> i32 {
+    (e.words[10] & 0xFFFFFFFFu64).to_i32()
+}
+
+/// Button number for ButtonPress/ButtonRelease (offset 84).
+pub fn bx.x11.Event.button(e: bx.x11.Event) -> i32 {
+    (e.words[10] >> 32u64).to_i32()
+}
+
+// X11 request and attribute constants used by burst.
+pub const bx.x11.CW_BACK_PIXEL: u64 = 2
+pub const bx.x11.CW_BORDER_PIXEL: u64 = 8
+pub const bx.x11.CW_OVERRIDE_REDIRECT: u64 = 512
+pub const bx.x11.CW_EVENT_MASK: u64 = 2048
+pub const bx.x11.CW_COLORMAP: u64 = 8192
+pub const bx.x11.CW_CURSOR: u64 = 16384
+pub const bx.x11.KEY_PRESS_MASK: i64 = 1
+pub const bx.x11.BUTTON_PRESS_MASK: i64 = 4
+pub const bx.x11.BUTTON_RELEASE_MASK: i64 = 8
+pub const bx.x11.ENTER_WINDOW_MASK: i64 = 16
+pub const bx.x11.LEAVE_WINDOW_MASK: i64 = 32
+pub const bx.x11.POINTER_MOTION_MASK: i64 = 64
+pub const bx.x11.EXPOSURE_MASK: i64 = 32768
+pub const bx.x11.GRAB_MODE_ASYNC: i32 = 1
+pub const bx.x11.CURRENT_TIME: u64 = 0
+pub const bx.x11.LINE_SOLID: i32 = 0
+pub const bx.x11.LINE_ON_OFF_DASH: i32 = 1
+pub const bx.x11.CAP_NOT_LAST: i32 = 0
+pub const bx.x11.JOIN_MITER: i32 = 0
+pub const bx.x11.SHAPE_BOUNDING: i32 = 0
+pub const bx.x11.SHAPE_SET: i32 = 0
+pub const bx.x11.XC_CROSSHAIR: u32 = 34
+pub const bx.x11.XK_ESCAPE: u64 = 0xff1b
+pub const bx.x11.XK_RETURN: u64 = 0xff0d
+pub const bx.x11.XK_LEFT: u64 = 0xff51
+pub const bx.x11.XK_UP: u64 = 0xff52
+pub const bx.x11.XK_RIGHT: u64 = 0xff53
+pub const bx.x11.XK_DOWN: u64 = 0xff54
+pub const bx.x11.XK_BACKSPACE: u64 = 0xff08
+pub const bx.x11.XK_DELETE: u64 = 0xffff
+pub const bx.x11.CONTROL_MASK: i32 = 4
+pub const bx.x11.SHIFT_MASK: i32 = 1
+pub const bx.x11.IPC_CREAT: i32 = 512
+pub const bx.x11.IPC_RMID: i32 = 0
+pub const bx.x11.SIGINT: i32 = 2
+pub const bx.x11.ZPIXMAP: i32 = 2
+pub const bx.x11.TRUE_COLOR: i32 = 4
+pub const bx.x11.ALLOC_NONE: i32 = 0
+pub const bx.x11.EVENT_MOTION: i32 = 6
+pub const bx.x11.EVENT_BUTTON_PRESS: i32 = 4
+pub const bx.x11.EVENT_BUTTON_RELEASE: i32 = 5
+pub const bx.x11.EVENT_KEY_PRESS: i32 = 2
+pub const bx.x11.EVENT_EXPOSE: i32 = 12
+
+/// libX11 core. `visual`, `gc`, `cursor`, `region` and window ids travel as raw `u64`.
+pub extern service bx.x11.Core {
+    fn open(name: Option<std.ffi.CStr>) -> Option<bx.x11.Display> = "XOpenDisplay"
+    fn close(d: bx.x11.Display) -> i32 = "XCloseDisplay"
+    fn default_screen(d: bx.x11.Display) -> i32 = "XDefaultScreen"
+    fn default_root(d: bx.x11.Display) -> u64 = "XDefaultRootWindow"
+    fn default_visual(d: bx.x11.Display, screen: i32) -> u64 = "XDefaultVisual"
+    fn default_depth(d: bx.x11.Display, screen: i32) -> i32 = "XDefaultDepth"
+    fn display_width(d: bx.x11.Display, screen: i32) -> i32 = "XDisplayWidth"
+    fn display_height(d: bx.x11.Display, screen: i32) -> i32 = "XDisplayHeight"
+    fn sync(d: bx.x11.Display, discard: i32) -> i32 = "XSync"
+    fn flush(d: bx.x11.Display) -> i32 = "XFlush"
+    fn connection_number(d: bx.x11.Display) -> i32 = "XConnectionNumber"
+    fn free(p: u64) -> i32 = "XFree"
+    fn match_visual(d: bx.x11.Display, screen: i32, depth: i32, cls: i32, mut info: bx.x11.VisualInfo) -> i32 = "XMatchVisualInfo"
+    fn create_colormap(d: bx.x11.Display, w: u64, visual: u64, alloc: i32) -> u64 = "XCreateColormap"
+    fn create_window(d: bx.x11.Display, parent: u64, x: i32, y: i32, w: u32, h: u32, border_w: u32, depth: i32, cls: u32, visual: u64, mask: u64, mut attrs: bx.x11.WindowAttrs) -> u64 = "XCreateWindow"
+    fn map_window(d: bx.x11.Display, w: u64) -> i32 = "XMapWindow"
+    fn unmap_window(d: bx.x11.Display, w: u64) -> i32 = "XUnmapWindow"
+    fn destroy_window(d: bx.x11.Display, w: u64) -> i32 = "XDestroyWindow"
+    fn move_resize_window(d: bx.x11.Display, w: u64, x: i32, y: i32, width: u32, height: u32) -> i32 = "XMoveResizeWindow"
+    fn clear_area(d: bx.x11.Display, w: u64, x: i32, y: i32, width: u32, height: u32, exposures: i32) -> i32 = "XClearArea"
+    fn store_name(d: bx.x11.Display, w: u64, name: std.ffi.CStr) -> i32 = "XStoreName"
+    fn create_gc(d: bx.x11.Display, drawable: u64, mask: u64, values: u64) -> u64 = "XCreateGC"
+    fn set_foreground(d: bx.x11.Display, gc: u64, color: u64) -> i32 = "XSetForeground"
+    fn set_background(d: bx.x11.Display, gc: u64, color: u64) -> i32 = "XSetBackground"
+    fn set_font(d: bx.x11.Display, gc: u64, font: u64) -> i32 = "XSetFont"
+    fn set_line_attributes(d: bx.x11.Display, gc: u64, line_width: u32, line_style: i32, cap_style: i32, join_style: i32) -> i32 = "XSetLineAttributes"
+    fn set_dashes(d: bx.x11.Display, gc: u64, dash_offset: i32, @ptr dash_list: [u8], n: i32) -> i32 = "XSetDashes"
+    fn draw_rectangle(d: bx.x11.Display, drawable: u64, gc: u64, x: i32, y: i32, width: u32, height: u32) -> i32 = "XDrawRectangle"
+    fn fill_rectangle(d: bx.x11.Display, drawable: u64, gc: u64, x: i32, y: i32, width: u32, height: u32) -> i32 = "XFillRectangle"
+    fn draw_line(d: bx.x11.Display, drawable: u64, gc: u64, x1: i32, y1: i32, x2: i32, y2: i32) -> i32 = "XDrawLine"
+    fn draw_string(d: bx.x11.Display, drawable: u64, gc: u64, x: i32, y: i32, @ptr s: [u8], length: i32) -> i32 = "XDrawString"
+    fn draw_image_string(d: bx.x11.Display, drawable: u64, gc: u64, x: i32, y: i32, @ptr s: [u8], length: i32) -> i32 = "XDrawImageString"
+    fn text_width(font: u64, @ptr s: [u8], length: i32) -> i32 = "XTextWidth"
+    fn load_query_font(d: bx.x11.Display, name: std.ffi.CStr) -> u64 = "XLoadQueryFont"
+    fn create_font_cursor(d: bx.x11.Display, shape: u32) -> u64 = "XCreateFontCursor"
+    fn create_pixmap(d: bx.x11.Display, drawable: u64, width: u32, height: u32, depth: u32) -> u64 = "XCreatePixmap"
+    fn free_pixmap(d: bx.x11.Display, pixmap: u64) -> i32 = "XFreePixmap"
+    fn free_gc(d: bx.x11.Display, gc: u64) -> i32 = "XFreeGC"
+    fn create_pixmap_cursor(d: bx.x11.Display, source: u64, mask: u64, mut fg: bx.x11.Color, mut bg: bx.x11.Color, x: u32, y: u32) -> u64 = "XCreatePixmapCursor"
+    fn define_cursor(d: bx.x11.Display, w: u64, cursor: u64) -> i32 = "XDefineCursor"
+    fn grab_pointer(d: bx.x11.Display, grab_window: u64, owner_events: i32, event_mask: u32, pointer_mode: i32, keyboard_mode: i32, confine_to: u64, cursor: u64, time: u64) -> i32 = "XGrabPointer"
+    fn ungrab_pointer(d: bx.x11.Display, time: u64) -> i32 = "XUngrabPointer"
+    fn grab_keyboard(d: bx.x11.Display, grab_window: u64, owner_events: i32, pointer_mode: i32, keyboard_mode: i32, time: u64) -> i32 = "XGrabKeyboard"
+    fn ungrab_keyboard(d: bx.x11.Display, time: u64) -> i32 = "XUngrabKeyboard"
+    fn query_pointer(d: bx.x11.Display, w: u64, mut root_return: u64, mut child_return: u64, mut root_x: i32, mut root_y: i32, mut win_x: i32, mut win_y: i32, mut mask: u32) -> i32 = "XQueryPointer"
+    fn next_event(d: bx.x11.Display, mut event: bx.x11.Event) -> i32 = "XNextEvent"
+    fn pending(d: bx.x11.Display) -> i32 = "XPending"
+    fn lookup_keysym(ev: bx.x11.Event, index: i32) -> u64 = "XLookupKeysym"
+    fn intern_atom(d: bx.x11.Display, name: std.ffi.CStr, only_if_exists: i32) -> u64 = "XInternAtom"
+    fn get_property(d: bx.x11.Display, w: u64, property: u64, offset: i64, length: i64, delete: i32, req_type: u64, mut actual_type: u64, mut actual_format: i32, mut nitems: u64, mut bytes_after: u64, mut prop: u64) -> i32 = "XGetWindowProperty"
+    fn translate_coordinates(d: bx.x11.Display, src_w: u64, dest_w: u64, src_x: i32, src_y: i32, mut dest_x: i32, mut dest_y: i32, mut child: u64) -> i32 = "XTranslateCoordinates"
+    fn get_geometry(d: bx.x11.Display, drawable: u64, mut root: u64, mut x: i32, mut y: i32, mut width: u32, mut height: u32, mut border_width: u32, mut depth: u32) -> i32 = "XGetGeometry"
+}
+
+/// MIT-SHM from libXext. The image's `data` must be set to `info.shmaddr` after `shmat`.
+pub extern service bx.x11.Shm {
+    fn query_extension(d: bx.x11.Display) -> i32 = "XShmQueryExtension"
+    fn create_image(d: bx.x11.Display, visual: u64, depth: u32, format: i32, data: u64, mut info: bx.x11.ShmInfo, w: u32, h: u32) -> Option<std.ffi.MutPtr<bx.x11.XImage>> = "XShmCreateImage"
+    fn attach(d: bx.x11.Display, mut info: bx.x11.ShmInfo) -> i32 = "XShmAttach"
+    fn detach(d: bx.x11.Display, mut info: bx.x11.ShmInfo) -> i32 = "XShmDetach"
+    fn get_image(d: bx.x11.Display, drawable: u64, img: std.ffi.MutPtr<bx.x11.XImage>, x: i32, y: i32, plane_mask: u64) -> i32 = "XShmGetImage"
+    fn put_image(d: bx.x11.Display, drawable: u64, gc: u64, img: std.ffi.MutPtr<bx.x11.XImage>, src_x: i32, src_y: i32, dest_x: i32, dest_y: i32, width: u32, height: u32, send_event: i32) -> i32 = "XShmPutImage"
+    fn destroy_image(img: std.ffi.MutPtr<bx.x11.XImage>) -> i32 = "XDestroyImage"
+}
+
+/// XShape and Xinerama. `shape_combine_region` returns void in C; ignore its result.
+pub extern service bx.x11.Ext {
+    fn shape_query_extension(d: bx.x11.Display, mut event_base: i32, mut error_base: i32) -> i32 = "XShapeQueryExtension"
+    fn shape_combine_region(d: bx.x11.Display, dest: u64, dest_kind: i32, x_off: i32, y_off: i32, reg: u64, op: i32) -> i32 = "XShapeCombineRegion"
+    fn create_region() -> u64 = "XCreateRegion"
+    fn destroy_region(r: u64) -> i32 = "XDestroyRegion"
+    fn union_rect_with_region(rectangle: bx.x11.XRect, src: u64, dest: u64) -> i32 = "XUnionRectWithRegion"
+    fn subtract_region(m: u64, s: u64, result: u64) -> i32 = "XSubtractRegion"
+    fn rect_in_region(r: u64, x: i32, y: i32, width: u32, height: u32) -> i32 = "XRectInRegion"
+    fn xinerama_query_extension(d: bx.x11.Display, mut event_base: i32, mut error_base: i32) -> i32 = "XineramaQueryExtension"
+    fn xinerama_is_active(d: bx.x11.Display) -> i32 = "XineramaIsActive"
+    fn xinerama_query_screens(d: bx.x11.Display, mut number: i32) -> Option<std.ffi.MutPtr<bx.x11.ScreenInfo>> = "XineramaQueryScreens"
+    fn fixes_hide_cursor(d: bx.x11.Display, w: u64) -> i32 = "XFixesHideCursor"
+    fn fixes_show_cursor(d: bx.x11.Display, w: u64) -> i32 = "XFixesShowCursor"
+}
+
+/// libc. `shmget` flags: `IPC_CREAT | 0o600` = 512 + 384 = 896. `poll(0, 0, ms)` sleeps up to `ms`.
+pub extern service bx.x11.Libc {
+    fn shmget(key: i32, size: u64, flags: i32) -> i32 = "shmget"
+    fn shmat(shmid: i32, addr: u64, flags: i32) -> u64 = "shmat"
+    fn shmdt(addr: u64) -> i32 = "shmdt"
+    fn shmctl(shmid: i32, cmd: i32, buf: u64) -> i32 = "shmctl"
+    fn memcpy(@ptr mut dst: [u8], src: std.ffi.Ptr<u8>, n: u64) -> u64 = "memcpy"
+    fn memset(@ptr mut dst: [u8], c: i32, n: u64) -> u64 = "memset"
+    fn poll(fds: u64, nfds: i32, timeout_ms: i32) -> i32 = "poll"
+    fn kill(pid: i32, sig: i32) -> i32 = "kill"
+    fn getpid() -> i32 = "getpid"
+}

@@ -1,0 +1,6 @@
+namespace burst
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: burst <shot|clip> [options]\n")
+    2
+}
