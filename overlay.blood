@@ -205,7 +205,10 @@ pub fn burst.overlay.Session.paint(mut s: burst.overlay.Session, sel: burst.geom
     let mon = s.mon_local
     let seen = Set.new<u64>()
     let tiles = Vec.new<[i32; 4]>()
-    burst.overlay.merge(mut tiles, mut seen, burst.geom.tiles(s.last_sel, sel, mon, burst.geom.TILE))
+    // Grow both selections by the border depth so the outside band is erased
+    // and repainted on every motion, not just the selection interior.
+    let band = burst.frame.BORDER_INNER
+    burst.overlay.merge(mut tiles, mut seen, burst.geom.tiles(burst.geom.grow(s.last_sel, band), burst.geom.grow(sel, band), mon, burst.geom.TILE))
     let old_cross = burst.overlay.cross_box(s.last_px, s.last_py, mon)
     let new_cross = burst.overlay.cross_box(draw_x, draw_y, mon)
     burst.overlay.merge(mut tiles, mut seen, burst.geom.tiles(burst.overlay.none(), old_cross, mon, burst.geom.TILE))

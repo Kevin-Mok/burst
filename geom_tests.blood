@@ -46,6 +46,24 @@ test "clamp_to respects a monitor with a non-zero origin" {
     assert burst.geom.clamp_to(burst.geom_tests.r(0, 0, 10, 10), mon).w == 0
 }
 
+test "grow expands a rect by the border band on every side" {
+    assert burst.geom.grow(burst.geom_tests.r(10, 10, 100, 100), 2) == burst.geom_tests.r(8, 8, 104, 104)
+    assert burst.geom.grow(burst.geom_tests.r(10, 10, 100, 100), 0) == burst.geom_tests.r(10, 10, 100, 100)
+    assert burst.geom.grow(burst.geom_tests.r(-4, 7, 20, 30), 2) == burst.geom_tests.r(-6, 5, 24, 34)
+}
+
+test "grow leaves an empty rect empty, wherever it sits" {
+    let a = burst.geom.grow(burst.geom_tests.r(0, 0, 0, 0), 2)
+    assert burst.geom.is_empty(a)
+    assert a.x == 0 && a.y == 0 && a.w == 0 && a.h == 0
+    let b = burst.geom.grow(burst.geom_tests.r(-5, 9, 7, 0), 2)
+    assert burst.geom.is_empty(b)
+    assert b.x == -5 && b.y == 9 && b.w == 7 && b.h == 0
+    let c = burst.geom.grow(burst.geom_tests.r(3, 4, -2, 5), 2)
+    assert burst.geom.is_empty(c)
+    assert c.x == 3 && c.y == 4
+}
+
 test "valid_shot accepts 4x4 and rejects anything smaller" {
     assert burst.geom.valid_shot(burst.geom_tests.r(0, 0, 4, 4))
     assert !burst.geom.valid_shot(burst.geom_tests.r(0, 0, 3, 4))
@@ -64,6 +82,17 @@ test "hit_crosshair entirely off monitor is empty" {
     let c = burst.geom.hit_crosshair(900, 700, burst.geom_tests.screen())
     assert c.w == 0
     assert c.h == 0
+}
+
+test "tiles: a grown selection pulls in the neighbouring tile it now touches" {
+    let raw = burst.geom.tiles(burst.geom_tests.r(0, 0, 0, 0), burst.geom_tests.r(64, 0, 10, 10), burst.geom_tests.screen(), 64)
+    assert raw.len() == 1
+    let old = burst.geom.grow(burst.geom_tests.r(0, 0, 0, 0), 2)
+    let new = burst.geom.grow(burst.geom_tests.r(64, 0, 10, 10), 2)
+    let grown = burst.geom.tiles(old, new, burst.geom_tests.screen(), 64)
+    assert grown.len() == 2
+    assert grown[0] == [0, 0, 64, 64]
+    assert grown[1] == [64, 0, 64, 64]
 }
 
 test "tiles: no selection and no selection is nothing" {

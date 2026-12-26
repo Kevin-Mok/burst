@@ -42,6 +42,18 @@ pub fn burst.geom.clamp_to(r: burst.geom.Rect, mon: burst.geom.Rect) -> burst.ge
     }
 }
 
+/// Grow a rectangle by `by` pixels on every side, e.g. the selection border band.
+/// An empty rectangle stays empty, so "no selection" never becomes a selection.
+pub fn burst.geom.grow(r: burst.geom.Rect, by: i32) -> burst.geom.Rect {
+    if burst.geom.is_empty(r) { return r }
+    burst.geom.Rect {
+        x: r.x - by
+        y: r.y - by
+        w: r.w + 2 * by
+        h: r.h + 2 * by
+    }
+}
+
 pub fn burst.geom.valid_shot(r: burst.geom.Rect) -> bool {
     r.w >= burst.geom.MIN_SHOT && r.h >= burst.geom.MIN_SHOT
 }

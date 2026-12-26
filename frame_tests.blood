@@ -90,59 +90,82 @@ test "a selection keeps its interior exact and dims the outside" {
     let out: [u8; 960] = [0; 960]
     burst.frame_tests.fill(mut src, W, H)
     burst.frame.compose(src, STRIDE, W, H, mut out, 4, 3, 8, 5, -1, -1)
-    // (6, 5) is interior: byte-for-byte the source.
-    assert burst.frame_tests.at(out, 6, 5, 0u64) == burst.frame_tests.src_byte(6, 5, 0u64)
-    assert burst.frame_tests.at(out, 6, 5, 1u64) == burst.frame_tests.src_byte(6, 5, 1u64)
-    assert burst.frame_tests.at(out, 6, 5, 2u64) == burst.frame_tests.src_byte(6, 5, 2u64)
-    // (1, 1) is outside: dimmed.
+    // Every byte of every interior pixel is the source byte: no border, no dim.
+    let y = 3i32
+    let seen: u32 = 0u32
+    while y < 8 {
+        let x = 4i32
+        while x < 12 {
+            assert burst.frame_tests.at(out, x, y, 0u64) == burst.frame_tests.src_byte(x, y, 0u64)
+            assert burst.frame_tests.at(out, x, y, 1u64) == burst.frame_tests.src_byte(x, y, 1u64)
+            assert burst.frame_tests.at(out, x, y, 2u64) == burst.frame_tests.src_byte(x, y, 2u64)
+            assert burst.frame_tests.at(out, x, y, 3u64) == burst.frame_tests.src_byte(x, y, 3u64)
+            seen += 1u32
+            x += 1
+        }
+        y += 1
+    }
+    assert seen == 40u32
+    // (1, 1) is outside the selection and its border band: dimmed.
     assert burst.frame_tests.at(out, 1, 1, 0u64) == burst.frame_tests.dimmed(1, 1, 0u64)
     assert burst.frame_tests.at(out, 1, 1, 2u64) == burst.frame_tests.dimmed(1, 1, 2u64)
-    // Just right of the selection is outside.
-    assert burst.frame_tests.at(out, 12, 5, 1u64) == burst.frame_tests.dimmed(12, 5, 1u64)
+    // Well right of the selection is outside and dimmed too.
+    assert burst.frame_tests.at(out, 15, 5, 1u64) == burst.frame_tests.dimmed(15, 5, 1u64)
 }
 
-test "the selection edge is a solid black 1px line" {
+test "the black outline sits two pixels outside the selection" {
     let src: [u8; 960] = [0; 960]
     let out: [u8; 960] = [0; 960]
     burst.frame_tests.fill(mut src, W, H)
-    // Selection 4,3 8x5 spans x 4..11 and y 3..7.
+    // Selection 4,3 8x5 spans x 4..11 and y 3..7. The black outline is the row
+    // above y=3 two pixels out (y=1) and the row below y=7 two out (y=9), and
+    // columns x=2 and x=13 over the same span.
     burst.frame.compose(src, STRIDE, W, H, mut out, 4, 3, 8, 5, -1, -1)
-    assert burst.frame_tests.black(out, 4, 3)
-    assert burst.frame_tests.black(out, 7, 3)
-    assert burst.frame_tests.black(out, 11, 3)
-    assert burst.frame_tests.black(out, 4, 5)
-    assert burst.frame_tests.black(out, 11, 5)
-    assert burst.frame_tests.black(out, 4, 7)
-    assert burst.frame_tests.black(out, 11, 7)
-    assert burst.frame_tests.black(out, 7, 7)
-    // One pixel outside the edge is not black.
+    assert burst.frame_tests.black(out, 2, 1)
+    assert burst.frame_tests.black(out, 6, 1)
+    assert burst.frame_tests.black(out, 13, 1)
+    assert burst.frame_tests.black(out, 2, 4)
+    assert burst.frame_tests.black(out, 13, 4)
+    assert burst.frame_tests.black(out, 2, 9)
+    assert burst.frame_tests.black(out, 7, 9)
+    assert burst.frame_tests.black(out, 13, 9)
+    // Nothing on or inside the selection edge is black, and the band just
+    // beyond the outline is plain dimmed snapshot.
+    assert !burst.frame_tests.black(out, 4, 3)
     assert !burst.frame_tests.black(out, 3, 3)
-    assert !burst.frame_tests.black(out, 12, 5)
+    assert !burst.frame_tests.black(out, 1, 1)
+    assert burst.frame_tests.at(out, 14, 9, 2u64) == burst.frame_tests.dimmed(14, 9, 2u64)
 }
 
-test "the inner white border is dashed 6 on 4 off from each edge origin" {
+test "the white dashed border sits one pixel outside the selection" {
     let src: [u8; 960] = [0; 960]
     let out: [u8; 960] = [0; 960]
     burst.frame_tests.fill(mut src, W, H)
-    // Selection 2,0 16x12: the black edge is the frame edge, the dash sits at
-    // inset 1 on all four sides.
-    burst.frame.compose(src, STRIDE, W, H, mut out, 2, 0, 16, 12, -1, -1)
-    assert burst.frame_tests.black(out, 2, 0)
-    assert burst.frame_tests.black(out, 17, 0)
-    assert burst.frame_tests.black(out, 2, 11)
-    assert burst.frame_tests.black(out, 17, 11)
-    // Top inner row y=1, index x-2: 0..5 on, 6..9 off.
-    assert burst.frame_tests.white(out, 3, 1)
-    assert !burst.frame_tests.white(out, 8, 1)
-    assert burst.frame_tests.at(out, 8, 1, 2u64) == burst.frame_tests.src_byte(8, 1, 2u64)
-    // Left inner column x=3, index y-0: y 6..9 off.
-    assert burst.frame_tests.white(out, 3, 5)
-    assert !burst.frame_tests.white(out, 3, 7)
-    assert burst.frame_tests.at(out, 3, 7, 1u64) == burst.frame_tests.src_byte(3, 7, 1u64)
-    // Bottom inner row y=10, right inner column x=16.
-    assert burst.frame_tests.white(out, 5, 10)
-    assert burst.frame_tests.white(out, 16, 5)
+    // Selection 2,1 16x9: white at x=1, x=18, y=0 and y=10; black outline at
+    // x=0, x=19, and y=11 (y=-1 is clipped away).
+    burst.frame.compose(src, STRIDE, W, H, mut out, 2, 1, 16, 9, -1, -1)
+    // Top outer row y=0, index x-2: 0..5 on, 6..9 off, 10..15 on.
+    assert burst.frame_tests.white(out, 1, 0)
+    assert burst.frame_tests.white(out, 7, 0)
+    assert !burst.frame_tests.white(out, 8, 0)
+    assert burst.frame_tests.at(out, 8, 0, 2u64) == burst.frame_tests.dimmed(8, 0, 2u64)
+    assert burst.frame_tests.white(out, 14, 0)
+    // Left outer column x=1, index y-1: y 7..10 off.
+    assert burst.frame_tests.white(out, 1, 6)
+    assert !burst.frame_tests.white(out, 1, 7)
+    assert burst.frame_tests.at(out, 1, 7, 1u64) == burst.frame_tests.dimmed(1, 7, 1u64)
+    // The selection edge itself is untouched snapshot.
+    assert burst.frame_tests.at(out, 2, 1, 2u64) == burst.frame_tests.src_byte(2, 1, 2u64)
+    // Bottom outer row y=10 and right outer column x=18.
+    assert burst.frame_tests.white(out, 3, 10)
+    assert burst.frame_tests.white(out, 18, 5)
     assert !burst.frame_tests.white(out, 8, 10)
+    // Black outline at the two-pixel offset, including corners.
+    assert burst.frame_tests.black(out, 0, 11)
+    assert burst.frame_tests.black(out, 10, 11)
+    assert burst.frame_tests.black(out, 0, 10)
+    assert burst.frame_tests.black(out, 19, 5)
+    assert burst.frame_tests.white(out, 2, 0)
 }
 
 test "a crosshair is a white plus with black contrast bands" {
@@ -259,18 +282,24 @@ test "compose_rect clamps a rect beyond the monitor" {
     assert burst.frame_tests.at(part, 4, 4, 2u64) == 0xa5u8
 }
 
-test "a 2x2 selection collapses to a black outline with no dash" {
+test "a 2x2 selection keeps its pixels and is outlined outside" {
     let src: [u8; 960] = [0; 960]
     let out: [u8; 960] = [0; 960]
     burst.frame_tests.fill(mut src, W, H)
     burst.frame.compose(src, STRIDE, W, H, mut out, 5, 5, 2, 2, -1, -1)
-    assert burst.frame_tests.black(out, 5, 5)
-    assert burst.frame_tests.black(out, 6, 5)
-    assert burst.frame_tests.black(out, 5, 6)
-    assert burst.frame_tests.black(out, 6, 6)
-    assert !burst.frame_tests.white(out, 5, 5)
-    assert burst.frame_tests.at(out, 4, 5, 2u64) == burst.frame_tests.dimmed(4, 5, 2u64)
-    assert burst.frame_tests.at(out, 7, 5, 2u64) == burst.frame_tests.dimmed(7, 5, 2u64)
+    // All four selection pixels are untouched snapshot.
+    assert burst.frame_tests.at(out, 5, 5, 0u64) == burst.frame_tests.src_byte(5, 5, 0u64)
+    assert burst.frame_tests.at(out, 6, 5, 2u64) == burst.frame_tests.src_byte(6, 5, 2u64)
+    assert burst.frame_tests.at(out, 5, 6, 1u64) == burst.frame_tests.src_byte(5, 6, 1u64)
+    assert burst.frame_tests.at(out, 6, 6, 2u64) == burst.frame_tests.src_byte(6, 6, 2u64)
+    // White dash one pixel out, black outline two pixels out.
+    assert burst.frame_tests.white(out, 4, 4)
+    assert burst.frame_tests.white(out, 4, 6)
+    assert burst.frame_tests.black(out, 3, 3)
+    assert burst.frame_tests.black(out, 8, 3)
+    assert burst.frame_tests.black(out, 3, 8)
+    assert burst.frame_tests.black(out, 8, 8)
+    assert burst.frame_tests.at(out, 2, 3, 2u64) == burst.frame_tests.dimmed(2, 3, 2u64)
 }
 
 test "a selection larger than the monitor stays in bounds" {
@@ -279,8 +308,33 @@ test "a selection larger than the monitor stays in bounds" {
     burst.frame_tests.fill(mut src, W, H)
     // The caller clamps selections, but a caller bug must not write out of bounds.
     burst.frame.compose(src, STRIDE, W, H, mut out, -5, -5, 40, 40, -1, -1)
-    assert burst.frame_tests.at(out, 0, 0, 2u64) == burst.frame_tests.src_byte(0, 0, 2u64)
-    assert burst.frame_tests.at(out, 19, 11, 2u64) == burst.frame_tests.src_byte(19, 11, 2u64)
+    // The whole monitor is interior, and the border beyond it is clipped away.
+    let y = 0i32
+    while y < H {
+        let x = 0i32
+        while x < W {
+            assert burst.frame_tests.at(out, x, y, 2u64) == burst.frame_tests.src_byte(x, y, 2u64)
+            x += 1
+        }
+        y += 1
+    }
+}
+
+test "a selection on the monitor edge clips its border, not the frame edge" {
+    let src: [u8; 960] = [0; 960]
+    let out: [u8; 960] = [0; 960]
+    burst.frame_tests.fill(mut src, W, H)
+    // Selection 0,0 8x5: the top and left border lines are off-monitor, while
+    // the bottom and right ones are drawn just outside the selection.
+    burst.frame.compose(src, STRIDE, W, H, mut out, 0, 0, 8, 5, -1, -1)
+    assert burst.frame_tests.at(out, 1, 1, 0u64) == burst.frame_tests.src_byte(1, 1, 0u64)
+    assert burst.frame_tests.white(out, 0, 5)
+    assert burst.frame_tests.white(out, 5, 5)
+    assert !burst.frame_tests.white(out, 6, 5)
+    assert burst.frame_tests.white(out, 8, 4)
+    assert burst.frame_tests.black(out, 0, 6)
+    assert burst.frame_tests.black(out, 9, 6)
+    assert burst.frame_tests.black(out, 9, 0)
 }
 
 test "crop_rgba reorders BGRX to RGBA with opaque alpha" {

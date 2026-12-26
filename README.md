@@ -72,7 +72,10 @@ Keys while selecting:
 The pointer and keyboard are grabbed about a millisecond after the display
 connection opens, before the screen snapshot and overlay work, so the drag never
 waits on capture. The screen is frozen once; dimming, the dashed border, and the
-crosshair are composed from that snapshot (`frame.blood`, `overlay.blood`).
+crosshair are composed from that snapshot (`frame.blood`, `overlay.blood`). The
+border rings sit outside the selection — a dashed white line one pixel out, a
+solid black outline two pixels out — so the saved PNG is exactly the interior
+rectangle you dragged; nothing inside it is overdrawn.
 
 stdout carries exactly one line:
 
