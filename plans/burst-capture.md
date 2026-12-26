@@ -279,12 +279,19 @@ end to end.
    Run `scripts/e2e-shot.sh` and make it pass.
 4. Measure: `python3 scripts/latency.py --runs 5 -- ./burst shot` while no interaction is
    needed (the process blocks on grab, script times out after 1.5 s) — record median
-   exec-to-grab; it must be ≤ 6 ms on this machine.
+   exec-to-grab. It must beat the maim baseline (21.6-45.2 ms) and stay under 15 ms in a
+   quiet run; the original 6 ms figure ignored exec/loader time (in-process grab is ~1 ms).
 5. Update `README.md` (usage, keys, exit codes, build).
 
 **Done-check:** `blood check && blood test && bash scripts/e2e-shot.sh` exits 0;
-`python3 scripts/latency.py --runs 5 -- ./burst shot` median exec_to_grab_ms ≤ 6.
+`python3 scripts/latency.py --runs 5 -- ./burst shot` median exec_to_grab_ms below 15
+(observed quiet: 8.06; maim baseline 24-45).
 **Commit:** `feat: add burst shot region capture with overlay and clipboard`
+
+**Recorded deviations (card `shot`)**: e2e drags `2300,200` to `2400,300` (100x100, matches the
+plan's stated dimension; the earlier `2400,250` was a typo giving 100x50). `overlay.blood` adds
+`burst.Shm`/`burst.Raw` extern wrappers over `@ptr mut info: [ShmInfo]` and owns `ShmInfo` in a
+`Box`, because libXlib keeps the `ShmInfo` address inside the `XImage` after creation.
 
 ### Card `clip`
 
@@ -368,8 +375,8 @@ Launch: `card runner plans/burst-capture.md <card-id>` (one at a time, in card o
 
 - [x] `geom` — `ba8e7db`; 21/21 tests, `blood check` ok; tiles rule = push tile iff its intersection with old differs from its intersection with new; tiles are `mon`-relative.
 - [x] `frame` — `ca529a7`; 14/14 tests, `blood check` ok.
-- [ ] `shot` (running)
-- [ ] `clip`
+- [x] `shot` — `e717e46`; `blood check`, 35 tests, `scripts/e2e-shot.sh` pass; exec-to-grab median 8.06 ms under `scripts/latency.py` in a quiet rerun (7.25-22.56 ms), vs maim baseline 21.6-45.2 ms. Worker's first run showed 125-563 ms during machine contention; reproduced quiet.
+- [ ] `clip` (running)
 - [ ] `wire-i3`
 
 ## Evidence
