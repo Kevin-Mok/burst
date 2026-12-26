@@ -1,6 +1,43 @@
 namespace burst
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: burst <shot|clip> [options]\n")
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, bx.x11.Core, bx.x11.Shm, burst.Shm, bx.x11.Ext, bx.x11.Libc, burst.Raw } {
+        provide { std.Unsafe } {
+            dispatch()
+        }
+    }
+}
+
+/// `args` holds the words after the program path, so its first word is the verb.
+priv fn dispatch() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, bx.x11.Core, bx.x11.Shm, burst.Shm, bx.x11.Ext, bx.x11.Libc, burst.Raw, std.Unsafe } {
+    let args = std.os.args()
+    if args.is_empty() {
+        usage()
+        return 2
+    }
+    let .Some(verb) = args.get_cloned(0) else {
+        usage()
+        return 2
+    }
+    let plain = plain_requested(args)
+    if verb == "shot" {
+        return burst.shot.run(args, plain)
+    }
+    usage()
     2
+}
+
+/// `--plain` anywhere in argv, or `CLI_PLAIN=1` in the environment.
+priv fn plain_requested(args: Vec<str>) -> bool needs { std.sys.Env } {
+    for a in args {
+        if a == "--plain" { return true }
+    }
+    match std.sys.Env.var("CLI_PLAIN") {
+        .Some(value) => value == "1",
+        .None => false,
+    }
+}
+
+priv fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: burst <shot|clip> [options]\n")
 }

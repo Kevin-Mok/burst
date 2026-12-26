@@ -1,0 +1,46 @@
+namespace burst
+
+/// `--out DIR` (or the desktop screenshot drop folder), then the atomic PNG write
+/// and the xclip hand-off. stdout carries exactly the one result line.
+pub fn burst.output.folder(move out: Option<str>) -> str needs { std.sys.Env } {
+    match out {
+        .Some(value) => value,
+        .None => burst.output.default_folder(),
+    }
+}
+
+priv fn burst.output.default_folder() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("HOME") {
+        .Some(value) => std.path.join(value, "Pictures/screenshots/desktop/unsorted"),
+        .None => "Pictures/screenshots/desktop/unsorted",
+    }
+}
+
+/// `screenshot-YYYY-MM-DD_HH:MM:SS.png` in the machine's local time zone.
+pub fn burst.output.png_name() -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let dt = std.time.local(std.sys.Clock.wall())?
+    "screenshot-${std.time.format_civil(dt, "%F_%T")}.png"
+}
+
+/// Spawn `xclip` and stream the PNG through its stdin. xclip forks to own the
+/// selection, so waiting for it here does not hold the clipboard hostage.
+pub fn burst.output.copy(png: [u8]) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("xclip")
+    std.sys.arg(mut cmd, "-selection")
+    std.sys.arg(mut cmd, "clipboard")
+    std.sys.arg(mut cmd, "-t")
+    std.sys.arg(mut cmd, "image/png")
+
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch { _ => return false }
+    let wrote = try { child.write_all(png)?; true } catch { _ => false }
+    if !wrote {
+        std.sys.IoChild.abort(move child)
+        return false
+    }
+    child.close_stdin()
+    let out = try { std.sys.IoChild.close(move child)? } catch { _ => return false }
+    match out.status {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+}

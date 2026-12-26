@@ -1,0 +1,362 @@
+namespace burst
+
+/// The one C call burst needs beyond the committed bindings: copy a Blood buffer
+/// into C-owned memory (the X SHM frame that `XShmPutImage` reads). The libX11
+/// binding's `Libc.memcpy` takes the reverse shape, a Blood slice destination and
+/// a raw source, which is what the snapshot copy needs.
+pub extern service burst.Raw {
+    fn copy_to(dst: std.ffi.MutPtr<u8>, @ptr src: [u8], n: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+}
+
+/// Xlib stores the `ShmInfo` address inside the `XImage` and keeps reading it on every
+/// `XShmPutImage`. The committed binding passes a struct place, which is a stack address
+/// that dies when `open` returns; these wrappers take a flat pointer into a heap Box instead.
+pub extern service burst.Shm {
+    fn create_image(d: bx.x11.Display, visual: u64, depth: u32, format: i32, data: u64, @ptr mut info: [bx.x11.ShmInfo], w: u32, h: u32) -> Option<std.ffi.MutPtr<bx.x11.XImage>> = "XShmCreateImage"
+    fn attach(d: bx.x11.Display, @ptr mut info: [bx.x11.ShmInfo]) -> i32 = "XShmAttach"
+    fn detach(d: bx.x11.Display, @ptr mut info: [bx.x11.ShmInfo]) -> i32 = "XShmDetach"
+}
+
+/// Everything the selector owns: one display connection, the 1x1 grab window,
+/// the overlay covering the selected monitor, one SHM snapshot image, one SHM
+/// frame image, and in-memory copies of both for compositing.
+pub struct burst.overlay.Session {
+    pub display: bx.x11.Display
+    /// Root window, for `XShmGetImage`.
+    pub root: u64
+    /// The selected Xinerama screen in root coordinates.
+    pub mon: burst.geom.Rect
+    /// The same monitor with origin (0, 0), for all composition math.
+    pub mon_local: burst.geom.Rect
+    pub grabwin: u64
+    pub overlay: u64
+    pub gc: u64
+    pub snap_img: std.ffi.MutPtr<bx.x11.XImage>
+    pub snap_meta: std.Box<bx.x11.ShmInfo>
+    pub snap_addr: u64
+    pub frame_img: std.ffi.MutPtr<bx.x11.XImage>
+    pub frame_meta: std.Box<bx.x11.ShmInfo>
+    pub frame_addr: u64
+    /// Bytes per row of both images (they share the same visual and size).
+    pub stride: i64
+    pub frame_len: u64
+    pub snapshot: Vec<u8>
+    pub frame: Vec<u8>
+    pub last_sel: burst.geom.Rect
+    pub last_px: i32
+    pub last_py: i32
+    pub full_dirty: bool
+}
+
+pub fn burst.overlay.none() -> burst.geom.Rect {
+    burst.geom.Rect { x: 0, y: 0, w: 0, h: 0 }
+}
+
+/// Open the display, grab input, freeze the monitor under the pointer, and map the
+/// overlay. The grab is flushed before the 9-60 ms snapshot so a keypress is never
+/// delayed by capture work; `.Err(3)` means no display, no SHM, or a grab another
+/// client already holds.
+pub fn burst.overlay.open() -> std.Result<burst.overlay.Session, u8> needs { bx.x11.Core, bx.x11.Shm, burst.Shm, bx.x11.Ext, bx.x11.Libc, burst.Raw, std.Unsafe } {
+    let .Some(d) = bx.x11.Core.open(.None) else { return .Err(3u8) }
+    let screen = bx.x11.Core.default_screen(d)
+    let root = bx.x11.Core.default_root(d)
+    let vis = bx.x11.Core.default_visual(d, screen)
+    let depth = bx.x11.Core.default_depth(d, screen)
+
+    // 1x1 InputOnly grab window at (-10,-10). Grab pointer and keyboard, then flush:
+    // this flush is the latency endpoint. Pointer and Xinerama round trips, the
+    // snapshot, and the overlay all happen after it.
+    let gattrs = bx.x11.WindowAttrs { override_redirect: 1, event_mask: 1 + 4 + 8 + 64 + 32768 }
+    let grabwin = bx.x11.Core.create_window(d, root, -10, -10, 1, 1, 0, 0, 2, 0, 2560u64, mut gattrs)
+    let _ = bx.x11.Core.map_window(d, grabwin)
+    let gp = bx.x11.Core.grab_pointer(d, grabwin, 0, 4 + 8 + 64, 1, 1, 0, 0, 0)
+    let gk = bx.x11.Core.grab_keyboard(d, grabwin, 0, 1, 1, 0)
+    let _ = bx.x11.Core.flush(d)
+    if gp != 0 || gk != 0 {
+        burst.overlay.fail_grab(d, grabwin)
+        return .Err(3u8)
+    }
+
+    let (root_x, root_y) = burst.overlay.pointer(d, root)
+    let mon = burst.overlay.screen(d, screen, root, root_x, root_y)
+
+    if bx.x11.Shm.query_extension(d) == 0 {
+        burst.overlay.fail_grab(d, grabwin)
+        return .Err(3u8)
+    }
+
+    let w = mon.w.to_u32()
+    let h = mon.h.to_u32()
+
+    // Snapshot image: the frozen monitor, read once with XShmGetImage. The ShmInfo must
+    // outlive this call (XImage keeps its raw address), so a Box owns it.
+    let sbox = std.Box.new<bx.x11.ShmInfo>(bx.x11.ShmInfo { shmseg: 0u64, shmid: 0i32, shmaddr: 0u64, read_only: 0i32 })
+    let sview: [bx.x11.ShmInfo] = sbox.view_of_mut()
+    let .Some(simg) = burst.Shm.create_image(d, vis, 24u32, 2, 0u64, mut sview, w, h) else {
+        burst.overlay.fail_grab(d, grabwin)
+        return .Err(3u8)
+    }
+    let sim = simg.read()
+    let stride = sim.bytes_per_line.to_i64()
+    let snap_len = sim.bytes_per_line.to_u64() * sim.height.to_u64()
+    let .Some(snapseg) = burst.overlay.segment(snap_len) else {
+        burst.overlay.fail_grab(d, grabwin)
+        return .Err(3u8)
+    }
+    let (sshid, saddr) = snapseg
+    let simd = simg.read()
+    simd.data = saddr
+    simg.write(simd)
+    sview[0].shmid = sshid
+    sview[0].shmaddr = saddr
+    sview[0].shmseg = 0u64
+    if burst.Shm.attach(d, mut sview) == 0 {
+        burst.overlay.fail_grab(d, grabwin)
+        return .Err(3u8)
+    }
+    let _ = bx.x11.Shm.get_image(d, root, simg, mon.x, mon.y, 0xFFFFFFFFFFFFFFFFu64)
+    let _ = bx.x11.Core.sync(d, 0)
+
+    let snapshot = Vec.filled<u8>(snap_len, 0u8)
+    let _ = bx.x11.Libc.memcpy(mut snapshot.slice_mut(0, snap_len), std.ffi.Ptr.from_raw<u8>(saddr), snap_len)
+
+    // Frame image: the composed frame, pushed to the overlay.
+    let fbox = std.Box.new<bx.x11.ShmInfo>(bx.x11.ShmInfo { shmseg: 0u64, shmid: 0i32, shmaddr: 0u64, read_only: 0i32 })
+    let fview: [bx.x11.ShmInfo] = fbox.view_of_mut()
+    let .Some(fimg) = burst.Shm.create_image(d, vis, 24u32, 2, 0u64, mut fview, w, h) else {
+        burst.overlay.fail_grab(d, grabwin)
+        return .Err(3u8)
+    }
+    let fim = fimg.read()
+    if fim.bytes_per_line.to_i64() != stride {
+        burst.overlay.fail_grab(d, grabwin)
+        return .Err(3u8)
+    }
+    let frame_len = fim.bytes_per_line.to_u64() * fim.height.to_u64()
+    let .Some(frameseg) = burst.overlay.segment(frame_len) else {
+        burst.overlay.fail_grab(d, grabwin)
+        return .Err(3u8)
+    }
+    let (fshid, faddr) = frameseg
+    let fimd = fimg.read()
+    fimd.data = faddr
+    fimg.write(fimd)
+    fview[0].shmid = fshid
+    fview[0].shmaddr = faddr
+    fview[0].shmseg = 0u64
+    if burst.Shm.attach(d, mut fview) == 0 {
+        burst.overlay.fail_grab(d, grabwin)
+        return .Err(3u8)
+    }
+    let frame = Vec.filled<u8>(frame_len, 0u8)
+
+    // 24-bit opaque overlay over the whole monitor. No background pixel: the first
+    // full frame arrives immediately after this.
+    let oattrs = bx.x11.WindowAttrs { override_redirect: 1, event_mask: 32768 }
+    let overlay = bx.x11.Core.create_window(d, root, mon.x, mon.y, w, h, 0, depth, 1, vis, 512u64 + 2048u64, mut oattrs)
+    let _ = bx.x11.Core.map_window(d, overlay)
+    let _ = bx.x11.Ext.fixes_hide_cursor(d, overlay)
+    let gc = bx.x11.Core.create_gc(d, overlay, 0, 0)
+    let _ = bx.x11.Core.flush(d)
+
+    let lx = std.num.clamp(root_x - mon.x, 0, mon.w - 1)
+    let ly = std.num.clamp(root_y - mon.y, 0, mon.h - 1)
+
+    .Ok(burst.overlay.Session {
+        display: d,
+        root,
+        mon,
+        mon_local: burst.geom.Rect { x: 0, y: 0, w: mon.w, h: mon.h },
+        grabwin,
+        overlay,
+        gc,
+        snap_img: simg,
+        snap_meta: sbox,
+        snap_addr: saddr,
+        frame_img: fimg,
+        frame_meta: fbox,
+        frame_addr: faddr,
+        stride,
+        frame_len,
+        snapshot,
+        frame,
+        last_sel: burst.overlay.none(),
+        last_px: lx,
+        last_py: ly,
+        full_dirty: false,
+    })
+}
+
+/// Composite the selection and crosshair into the whole frame and push it.
+pub fn burst.overlay.Session.paint(mut s: burst.overlay.Session, sel: burst.geom.Rect, cx: i32, cy: i32, full: bool) needs { bx.x11.Core, bx.x11.Shm, burst.Raw, std.Unsafe } {
+    let draw_x = if cx >= 0 && cx < s.mon.w { cx } else { -1 }
+    let draw_y = if cy >= 0 && cy < s.mon.h { cy } else { -1 }
+    if full || s.full_dirty {
+        burst.frame.compose(s.snapshot.view_of(), s.stride, s.mon.w, s.mon.h, mut s.frame.slice_mut(0, s.frame_len), sel.x, sel.y, sel.w, sel.h, draw_x, draw_y)
+        burst.overlay.Session.push_full(s)
+        let _ = bx.x11.Core.flush(s.display)
+        s.last_sel = sel
+        s.last_px = draw_x
+        s.last_py = draw_y
+        s.full_dirty = false
+        return
+    }
+
+    let mon = s.mon_local
+    let seen = Set.new<u64>()
+    let tiles = Vec.new<[i32; 4]>()
+    burst.overlay.merge(mut tiles, mut seen, burst.geom.tiles(s.last_sel, sel, mon, burst.geom.TILE))
+    let old_cross = burst.overlay.cross_box(s.last_px, s.last_py, mon)
+    let new_cross = burst.overlay.cross_box(draw_x, draw_y, mon)
+    burst.overlay.merge(mut tiles, mut seen, burst.geom.tiles(burst.overlay.none(), old_cross, mon, burst.geom.TILE))
+    burst.overlay.merge(mut tiles, mut seen, burst.geom.tiles(burst.overlay.none(), new_cross, mon, burst.geom.TILE))
+
+    for t in tiles {
+        burst.overlay.Session.compose_area(mut s, sel, draw_x, draw_y, t)
+        burst.overlay.Session.push_area(s, t)
+    }
+    let _ = bx.x11.Core.flush(s.display)
+    s.last_sel = sel
+    s.last_px = draw_x
+    s.last_py = draw_y
+}
+
+/// Tear down every X11 resource, leaving the in-memory snapshot usable for a crop.
+pub fn burst.overlay.Session.close(mut s: burst.overlay.Session) needs { bx.x11.Core, bx.x11.Shm, burst.Shm, bx.x11.Ext, bx.x11.Libc } {
+    let _ = bx.x11.Ext.fixes_show_cursor(s.display, s.overlay)
+    let _ = bx.x11.Core.destroy_window(s.display, s.overlay)
+    let _ = bx.x11.Core.destroy_window(s.display, s.grabwin)
+    let smeta: [bx.x11.ShmInfo] = s.snap_meta.view_of_mut()
+    let _ = burst.Shm.detach(s.display, mut smeta)
+    let fmeta: [bx.x11.ShmInfo] = s.frame_meta.view_of_mut()
+    let _ = burst.Shm.detach(s.display, mut fmeta)
+    let _ = bx.x11.Shm.destroy_image(s.snap_img)
+    let _ = bx.x11.Shm.destroy_image(s.frame_img)
+    let _ = bx.x11.Libc.shmdt(s.snap_addr)
+    let _ = bx.x11.Libc.shmdt(s.frame_addr)
+    let _ = bx.x11.Core.ungrab_pointer(s.display, 0)
+    let _ = bx.x11.Core.ungrab_keyboard(s.display, 0)
+    let _ = bx.x11.Core.close(s.display)
+}
+
+/// One contiguous block of shared memory, already marked for removal so a crash
+/// cannot leak the segment. Returns the id and the attached address.
+priv fn burst.overlay.segment(size: u64) -> Option<(i32, u64)> needs { bx.x11.Libc } {
+    let id = bx.x11.Libc.shmget(0, size, 896)
+    if id < 0 { return .None }
+    let addr = bx.x11.Libc.shmat(id, 0, 0)
+    let _ = bx.x11.Libc.shmctl(id, 0, 0)
+    if addr == 0u64 || addr == std.u64.MAX { return .None }
+    .Some((id, addr))
+}
+
+/// Compose one tile rectangle from the frozen snapshot into the frame buffer.
+priv fn burst.overlay.Session.compose_area(mut s: burst.overlay.Session, sel: burst.geom.Rect, cx: i32, cy: i32, t: [i32; 4]) {
+    let src: [u8] = s.snapshot.view_of()
+    let out: [u8] = s.frame.slice_mut(0, s.frame_len)
+    burst.frame.compose_rect(src, s.stride, s.mon.w, s.mon.h, mut out, t[0], t[1], t[2], t[3], sel.x, sel.y, sel.w, sel.h, cx, cy)
+}
+
+/// Copy one tile row by row from the frame buffer into the SHM frame and push it.
+priv fn burst.overlay.Session.push_area(s: burst.overlay.Session, t: [i32; 4]) needs { bx.x11.Shm, burst.Raw, std.Unsafe } {
+    let x = t[0]
+    let y = t[1]
+    let w = t[2]
+    let h = t[3]
+    let fv: [u8] = s.frame.view_of()
+    let n = (w * 4).to_u64()
+    let row = 0i32
+    while row < h {
+        let off = ((y + row).to_i64() * s.stride + x.to_i64() * 4i64).to_u64()
+        let part: [u8] = fv[off..off + n]
+        let _ = burst.Raw.copy_to(std.ffi.MutPtr.from_raw<u8>(s.frame_addr + off), part, n)
+        row += 1
+    }
+    let _ = bx.x11.Shm.put_image(s.display, s.overlay, s.gc, s.frame_img, x, y, x, y, w.to_u32(), h.to_u32(), 0)
+}
+
+/// Copy the whole frame buffer into SHM and push it once.
+priv fn burst.overlay.Session.push_full(s: burst.overlay.Session) needs { bx.x11.Shm, burst.Raw, std.Unsafe } {
+    let fv: [u8] = s.frame.view_of()
+    let _ = burst.Raw.copy_to(std.ffi.MutPtr.from_raw<u8>(s.frame_addr), fv, s.frame_len)
+    let _ = bx.x11.Shm.put_image(s.display, s.overlay, s.gc, s.frame_img, 0, 0, 0, 0, s.mon.w.to_u32(), s.mon.h.to_u32(), 0)
+}
+
+/// The 15x15 crosshair box at a monitor-local pointer, or the empty rect when the
+/// pointer is not on the monitor.
+priv fn burst.overlay.cross_box(px: i32, py: i32, mon: burst.geom.Rect) -> burst.geom.Rect {
+    if px < 0 || py < 0 { return burst.overlay.none() }
+    burst.geom.hit_crosshair(px, py, mon)
+}
+
+/// Append tiles from `more` that are not already in `acc`, keyed by their origin:
+/// the geometry planner emits disjoint tiles for one rect pair, so origin is unique.
+priv fn burst.overlay.merge(mut acc: Vec<[i32; 4]>, mut seen: Set<u64>, more: Vec<[i32; 4]>) {
+    for t in more {
+        let key = t[0].to_u64() << 32u64 | t[1].to_u64()
+        if seen.insert(key) {
+            acc.push([t[0], t[1], t[2], t[3]])
+        }
+    }
+}
+
+/// Ask libX11 where the pointer is; (0,0) when it cannot answer.
+priv fn burst.overlay.pointer(d: bx.x11.Display, root: u64) -> (i32, i32) needs { bx.x11.Core } {
+    let rr = 0u64
+    let child = 0u64
+    let rx = 0i32
+    let ry = 0i32
+    let wx = 0i32
+    let wy = 0i32
+    let mask = 0u32
+    let _ = bx.x11.Core.query_pointer(d, root, mut rr, mut child, mut rx, mut ry, mut wx, mut wy, mut mask)
+    (rx, ry)
+}
+
+/// The Xinerama screen holding the pointer, else the first screen, else the root.
+priv fn burst.overlay.screen(d: bx.x11.Display, screen: i32, root: u64, px: i32, py: i32) -> burst.geom.Rect needs { bx.x11.Core, bx.x11.Ext, std.Unsafe } {
+    let found: Option<burst.geom.Rect> = .None
+    let first: Option<burst.geom.Rect> = .None
+    let eb = 0i32
+    let ee = 0i32
+    if bx.x11.Ext.xinerama_query_extension(d, mut eb, mut ee) != 0 && bx.x11.Ext.xinerama_is_active(d) != 0 {
+        let count = 0i32
+        match bx.x11.Ext.xinerama_query_screens(d, mut count) {
+            .Some(screens) => {
+                let n = std.num.max(count, 0).to_u64()
+                let i = 0u64
+                while i < n {
+                    let sc = screens.read_at(i)
+                    let r = burst.geom.Rect { x: sc.x.to_i32(), y: sc.y.to_i32(), w: sc.w.to_i32(), h: sc.h.to_i32() }
+                    if first.is_none() { first = .Some(r) }
+                    if found.is_none() && px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h {
+                        found = .Some(r)
+                    }
+                    i += 1
+                }
+                let _ = bx.x11.Core.free(screens.raw())
+            },
+            .None => (),
+        }
+    }
+    match found {
+        .Some(r) => r,
+        .None => match first {
+            .Some(r) => r,
+            .None => burst.geom.Rect {
+                x: 0,
+                y: 0,
+                w: bx.x11.Core.display_width(d, screen),
+                h: bx.x11.Core.display_height(d, screen),
+            },
+        },
+    }
+}
+
+/// Detach the grab and close the connection after a setup failure.
+priv fn burst.overlay.fail_grab(d: bx.x11.Display, grabwin: u64) needs { bx.x11.Core } {
+    let _ = bx.x11.Core.destroy_window(d, grabwin)
+    let _ = bx.x11.Core.ungrab_pointer(d, 0)
+    let _ = bx.x11.Core.ungrab_keyboard(d, 0)
+    let _ = bx.x11.Core.close(d)
+}

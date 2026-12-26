@@ -1,0 +1,188 @@
+namespace burst
+
+pub struct burst.shot.Opts {
+    out: Option<str> = .None
+    copy: bool = true
+}
+
+/// `burst shot [--out DIR] [--no-copy] [--plain]`: drag a rectangle on the frozen
+/// screen, save the region as PNG, and copy it to the clipboard.
+pub fn burst.shot.run(args: Vec<str>, plain: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, bx.x11.Core, bx.x11.Shm, burst.Shm, bx.x11.Ext, bx.x11.Libc, burst.Raw, std.Unsafe } {
+    let opts = match burst.shot.parse(args, plain) {
+        .Ok(o) => o,
+        .Err(code) => return code,
+    }
+    let burst.shot.Opts { out, copy } = opts
+
+    let session = match burst.overlay.open() {
+        .Ok(s) => s,
+        .Err(code) => {
+            burst.shot.err(plain, "no display, SHM, or input grab")
+            return code
+        },
+    }
+    let s = session
+    let choice = burst.shot.select(mut s)
+    burst.overlay.Session.close(mut s)
+
+    let .Some(sel) = choice else {
+        burst.shot.err(plain, "cancelled")
+        return 2
+    }
+
+    let pixels = burst.frame.crop_rgba(s.snapshot.view_of(), s.stride, sel.x, sel.y, sel.w, sel.h)
+    let img = image.Image { w: sel.w.to_u32(), h: sel.h.to_u32(), pixels }
+    let png = try { image.png_encode(img)? } catch { _ => {
+        burst.shot.err(plain, "PNG encode failed")
+        return 1
+    } }
+
+    let folder = burst.output.folder(out)
+    try { std.sys.Fs.make_dir_all(folder)? } catch { _ => {
+        burst.shot.err(plain, "cannot create $folder")
+        return 1
+    } }
+    let name = try { burst.output.png_name()? } catch { _ => {
+        burst.shot.err(plain, "cannot read the local time")
+        return 1
+    } }
+    let path = std.path.join(folder, name)
+    try { std.sys.Fs.write(path, png)? } catch { _ => {
+        burst.shot.err(plain, "cannot write $path")
+        return 1
+    } }
+
+    if copy && !burst.output.copy(png.view_of()) {
+        burst.shot.warn(plain, "clipboard copy failed (is xclip installed?)")
+    }
+
+    let line = if plain {
+        "saved ${path} ${sel.w}x${sel.h}\n"
+    } else {
+        "✅ saved: ${path} (${sel.w}x${sel.h})\n"
+    }
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())? } catch { _ => () }
+    0
+}
+
+/// Parse only `shot`'s own flags; `--plain` is already known by the time this runs.
+priv fn burst.shot.parse(args: Vec<str>, plain: bool) -> std.Result<burst.shot.Opts, u8> needs { std.sys.Stdio } {
+    let out: Option<str> = .None
+    let copy = true
+    let i: u64 = 1
+    while i < args.len() {
+        let .Some(a) = args.get_cloned(i) else { break }
+        if a == "--plain" {
+            i += 1
+        } else if a == "--no-copy" {
+            copy = false
+            i += 1
+        } else if a == "--out" {
+            let .Some(v) = args.get_cloned(i + 1) else {
+                burst.shot.usage(plain)
+                return .Err(2u8)
+            }
+            out = .Some(v)
+            i += 2
+        } else if a == "--help" || a == "-h" {
+            burst.shot.usage(plain)
+            return .Err(0u8)
+        } else {
+            burst.shot.err(plain, "unknown option: $a")
+            burst.shot.usage(plain)
+            return .Err(2u8)
+        }
+    }
+    .Ok(burst.shot.Opts { out, copy })
+}
+
+/// Blocking selection loop: motion repaints only dirty tiles, release or Return
+/// accepts a valid rectangle, Escape or button 3 cancels. `None` means cancelled
+/// or the rectangle was smaller than 4px.
+priv fn burst.shot.select(mut s: burst.overlay.Session) -> Option<burst.geom.Rect> needs { bx.x11.Core, bx.x11.Shm, bx.x11.Ext, bx.x11.Libc, burst.Raw, std.Unsafe } {
+    let px = s.last_px
+    let py = s.last_py
+    let sel = burst.overlay.none()
+    let dragging = false
+    let ax = 0i32
+    let ay = 0i32
+    s.paint(sel, px, py, true)
+    let done: Option<burst.geom.Rect> = .None
+
+    while true {
+        let ev = bx.x11.Event.empty()
+        let _ = bx.x11.Core.next_event(s.display, mut ev)
+        let kind = ev.ev_type()
+
+        if kind == bx.x11.EVENT_MOTION {
+            px = std.num.clamp(ev.x_root() - s.mon.x, 0, s.mon.w - 1)
+            py = std.num.clamp(ev.y_root() - s.mon.y, 0, s.mon.h - 1)
+            if dragging {
+                sel = burst.geom.clamp_to(burst.geom.from_drag(ax, ay, px, py), s.mon_local)
+            } else {
+                sel = burst.overlay.none()
+            }
+            s.paint(sel, px, py, false)
+        } else if kind == bx.x11.EVENT_BUTTON_PRESS {
+            px = std.num.clamp(ev.x_root() - s.mon.x, 0, s.mon.w - 1)
+            py = std.num.clamp(ev.y_root() - s.mon.y, 0, s.mon.h - 1)
+            if ev.button() == 1 {
+                dragging = true
+                ax = px
+                ay = py
+                sel = burst.overlay.none()
+                s.paint(sel, px, py, false)
+            } else if ev.button() == 3 {
+                break
+            }
+        } else if kind == bx.x11.EVENT_BUTTON_RELEASE {
+            px = std.num.clamp(ev.x_root() - s.mon.x, 0, s.mon.w - 1)
+            py = std.num.clamp(ev.y_root() - s.mon.y, 0, s.mon.h - 1)
+            if dragging && ev.button() == 1 {
+                sel = burst.geom.clamp_to(burst.geom.from_drag(ax, ay, px, py), s.mon_local)
+                if burst.geom.valid_shot(sel) {
+                    done = .Some(sel)
+                }
+                break
+            }
+        } else if kind == bx.x11.EVENT_KEY_PRESS {
+            let key = bx.x11.Core.lookup_keysym(ev, 0)
+            if key == bx.x11.XK_ESCAPE {
+                break
+            } else if key == bx.x11.XK_RETURN {
+                if burst.geom.valid_shot(sel) {
+                    done = .Some(sel)
+                    break
+                }
+            }
+        } else if kind == bx.x11.EVENT_EXPOSE {
+            s.paint(sel, px, py, true)
+        }
+    }
+    done
+}
+
+pub fn burst.shot.usage(plain: bool) needs { std.sys.Stdio } {
+    let text = if plain {
+        "usage: burst shot [--out DIR] [--no-copy] [--plain]\nkeys: drag to select, Escape or right-click cancels\n"
+    } else {
+        "usage: burst shot [--out DIR] [--no-copy] [--plain]\nkeys: drag to select, Escape or right-click cancels\n"
+    }
+    std.sys.Stdio.eprintln(text)
+}
+
+pub fn burst.shot.err(plain: bool, msg: str) needs { std.sys.Stdio } {
+    if plain {
+        std.sys.Stdio.eprintln("ERROR: $msg\n")
+    } else {
+        std.sys.Stdio.eprintln("❗ $msg\n")
+    }
+}
+
+pub fn burst.shot.warn(plain: bool, msg: str) needs { std.sys.Stdio } {
+    if plain {
+        std.sys.Stdio.eprintln("WARN: $msg\n")
+    } else {
+        std.sys.Stdio.eprintln("⚠️ $msg\n")
+    }
+}
