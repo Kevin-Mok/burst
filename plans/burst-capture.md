@@ -367,11 +367,21 @@ Launch: `card runner plans/burst-capture.md <card-id>` (one at a time, in card o
 ## Progress
 
 - [x] `geom` — `ba8e7db`; 21/21 tests, `blood check` ok; tiles rule = push tile iff its intersection with old differs from its intersection with new; tiles are `mon`-relative.
-- [ ] `frame`
-- [ ] `shot`
+- [x] `frame` — `ca529a7`; 14/14 tests, `blood check` ok.
+- [ ] `shot` (running)
 - [ ] `clip`
 - [ ] `wire-i3`
 
 ## Evidence
 
 - `geom`: `blood test geom.blood --engine vm` → `picked=21 passed=21 failed=0`, exit 0; `blood check` → `ok: check`.
+- `frame`: `blood test frame.blood --engine vm` → `picked=14 passed=14 failed=0`, exit 0; `blood check` → `ok: check`.
+
+## Shot pitfalls (verified in scratch probes)
+
+- `bx.x11.Core.next_event(d, mut ev)` fills `bx.x11.Event`; use `ev.ev_type()`, `ev.x_root()`, `ev.y_root()`, `ev.button()`, `ev.window()`; `bx.x11.Core.lookup_keysym(ev, 0)` returns the keysym (`bx.x11.XK_ESCAPE` etc.).
+- Overlay window: `WindowAttrs { override_redirect: 1, event_mask: 32768 }`, mask `2560` (`CWOverrideRedirect|CWEventMask`), depth `DefaultDepth`, visual `DefaultVisual`; 24-bit. No `XMatchVisualInfo`, no ARGB.
+- SHM snapshot: `Shm.create_image(d, visual, 24, 2, 0, mut info, w, h)`; `im = img.read()`; `shmid = Libc.shmget(0, size, 896)`; `addr = Libc.shmat(shmid, 0, 0)`; `Libc.shmctl(shmid, 0, 0)` (RMID) right after; set `im.data = addr`; `img.write(im)`; set `info.shmid`, `info.shmaddr = addr`, `info.shmseg = 0`; `Shm.attach(d, mut info)`; then `Shm.get_image(d, root, img, mon_x, mon_y, 0xFFFFFFFFFFFFFFFFu64)`; `Core.sync(d, 0)`. Copy pixels with `std.slice.copy_bytes(mut snapshot_vec, view)` or read `bytes_per_line * h` bytes from `addr` via `std.ffi.MutPtr.from_raw<u8>(addr)` + a loop or `Libc.memcpy(mut dst_slice, std.ffi.Ptr.from_raw<u8>(addr), n)`.
+- Frame push: `im.data` must point at `frame` Vec's bytes for `Shm.put_image`; simplest is a second `XImage` for the frame whose `data` is set to the `frame` buffer address (get it via `frame.view_of()`? if no address API, keep a `std.ffi.MutPtr` to a `shm` segment and copy composed pixels there with `Libc.memcpy` inside compose loop, or set `im.data = frame_ptr` by allocating `frame` with `Vec.with_capacity` not needed: use a second SHM segment `frameseg` and one `XImage` per segment, copying the composed full frame into `frameseg` via memcpy before pushes; a 33 MB memcpy is ~3 ms, acceptable only at full-frame paint, NOT per motion; per motion compose_rect writes directly into a slice of the frame buffer, so read `frame` bytes via `Libc.memcpy` into `frameseg` only for dirty tiles or keep frame in SHM directly). Decide one and document it.
+- Xinerama `ScreenInfo` fields are `i16` (`sc.x.to_i32()`), pointer freed with `Core.free(screens.raw())`.
+- XShape/XFixes are already bound: `Ext.shape_query_extension`, `Ext.fixes_hide_cursor(d, overlay)`.
