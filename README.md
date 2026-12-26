@@ -19,6 +19,34 @@ blood build burst.main -o ./burst
 `x11.blood` holds the C bindings (field layouts verified against
 `/usr/include/X11`). `scripts/latency.py` measures exec-to-grab latency.
 
+## Install
+
+```sh
+bash scripts/install.sh
+```
+
+Builds `burst.main` and installs the result as `~/.local/bin/burst` (mode `0755`).
+The script works from any directory, is safe to re-run, and fails if `blood` is
+missing or the installed binary does not print its usage banner. `~/.local/bin`
+is on `PATH` here, so `command -v burst` resolves; i3 exec uses the absolute
+path. `burst --help` prints `usage: burst <shot|clip> [options]` on stderr and
+exits `2`, because unknown verbs share the bad-usage path in `main.blood`; no
+caller depends on that exit code.
+
+### i3 binding
+
+In dotfiles repo, `dot_config/i3/config.tmpl`:
+
+```i3config
+bindsym Print --release exec --no-startup-id ~/.local/bin/burst shot
+bindsym $mod+Print --release exec --no-startup-id ~/.local/bin/burst clip
+```
+
+`--release` runs burst on key release, matching the existing `screenshot script`
+bindings. Window capture (`Control+Print`, `Control+p`) stays on
+`a generic region screenshot script`.
+Apply with `refresh-config` (or a manual copy of the template) and `i3-msg reload`.
+
 ## shot
 
 ```sh
