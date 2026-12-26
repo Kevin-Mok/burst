@@ -40,11 +40,12 @@ In dotfiles repo, `dot_config/i3/config.tmpl`:
 
 ```i3config
 bindsym Print --release exec --no-startup-id ~/.local/bin/burst shot
-bindsym $mod+Print --release exec --no-startup-id ~/.local/bin/burst clip
+bindsym Shift+Print --release exec --no-startup-id ~/.local/bin/burst clip
 ```
 
 `--release` runs burst on key release, matching the existing `screenshot script`
-bindings. Window capture (`Control+Print`, `Control+p`) stays on
+bindings. `Shift+Print` records a clip. `Mod1+Print` (`$mod` is Mod1 here) never reached i3 in
+live testing, so `Shift+Print` is used. Window capture (`Control+Print`, `Control+p`) stays on
 `a generic region screenshot script`.
 Apply with `refresh-config` (or a manual copy of the template) and `i3-msg reload`.
 
