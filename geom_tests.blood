@@ -1,0 +1,180 @@
+namespace burst
+
+// Pure geometry tests for `geom.blood`. Monitors are monitor-local in every
+// test except the two that pass a root-origin monitor, where `tiles` must
+// still emit monitor-local coordinates.
+
+priv fn burst.geom_tests.r(x: i32, y: i32, w: i32, h: i32) -> burst.geom.Rect {
+    burst.geom.Rect { x: x, y: y, w: w, h: h }
+}
+
+priv fn burst.geom_tests.screen() -> burst.geom.Rect { burst.geom_tests.r(0, 0, 800, 600) }
+
+test "from_drag normalizes all four drag quadrants" {
+    assert burst.geom.from_drag(10, 20, 110, 120) == burst.geom_tests.r(10, 20, 100, 100)
+    assert burst.geom.from_drag(110, 120, 10, 20) == burst.geom_tests.r(10, 20, 100, 100)
+    assert burst.geom.from_drag(110, 20, 10, 120) == burst.geom_tests.r(10, 20, 100, 100)
+    assert burst.geom.from_drag(10, 120, 110, 20) == burst.geom_tests.r(10, 20, 100, 100)
+}
+
+test "from_drag keeps a degenerate click at zero size" {
+    let r = burst.geom.from_drag(42, 42, 42, 42)
+    assert r.x == 42
+    assert r.y == 42
+    assert r.w == 0
+    assert r.h == 0
+}
+
+test "from_drag handles negative pointer coordinates" {
+    assert burst.geom.from_drag(-30, -5, -10, 15) == burst.geom_tests.r(-30, -5, 20, 20)
+}
+
+test "clamp_to intersects a rectangle with its monitor" {
+    assert burst.geom.clamp_to(burst.geom_tests.r(0, 0, 100, 100), burst.geom_tests.r(0, 0, 50, 50)) == burst.geom_tests.r(0, 0, 50, 50)
+    assert burst.geom.clamp_to(burst.geom_tests.r(10, 10, 100, 100), burst.geom_tests.r(0, 0, 50, 50)) == burst.geom_tests.r(10, 10, 40, 40)
+}
+
+test "clamp_to returns an empty rect when nothing overlaps" {
+    let r = burst.geom.clamp_to(burst.geom_tests.r(-40, -40, 10, 10), burst.geom_tests.r(0, 0, 50, 50))
+    assert r.w == 0
+    assert r.h == 0
+}
+
+test "clamp_to respects a monitor with a non-zero origin" {
+    let mon = burst.geom_tests.r(2048, 0, 3840, 2160)
+    assert burst.geom.clamp_to(burst.geom_tests.r(2100, 10, 100, 100), mon) == burst.geom_tests.r(2100, 10, 100, 100)
+    assert burst.geom.clamp_to(burst.geom_tests.r(0, 0, 10, 10), mon).w == 0
+}
+
+test "valid_shot accepts 4x4 and rejects anything smaller" {
+    assert burst.geom.valid_shot(burst.geom_tests.r(0, 0, 4, 4))
+    assert !burst.geom.valid_shot(burst.geom_tests.r(0, 0, 3, 4))
+    assert !burst.geom.valid_shot(burst.geom_tests.r(0, 0, 4, 3))
+    assert !burst.geom.valid_shot(burst.geom_tests.r(0, 0, 0, 0))
+    assert !burst.geom.valid_shot(burst.geom_tests.r(0, 0, -8, 20))
+}
+
+test "hit_crosshair is a clamped 15x15 box" {
+    assert burst.geom.hit_crosshair(400, 300, burst.geom_tests.screen()) == burst.geom_tests.r(393, 293, 15, 15)
+    assert burst.geom.hit_crosshair(0, 0, burst.geom_tests.screen()) == burst.geom_tests.r(0, 0, 8, 8)
+    assert burst.geom.hit_crosshair(795, 595, burst.geom_tests.screen()) == burst.geom_tests.r(788, 588, 12, 12)
+}
+
+test "hit_crosshair entirely off monitor is empty" {
+    let c = burst.geom.hit_crosshair(900, 700, burst.geom_tests.screen())
+    assert c.w == 0
+    assert c.h == 0
+}
+
+test "tiles: no selection and no selection is nothing" {
+    assert burst.geom.tiles(burst.geom_tests.r(0, 0, 0, 0), burst.geom_tests.r(0, 0, 0, 0), burst.geom_tests.screen(), 64).is_empty()
+}
+
+test "tiles: equal rectangles need no repaint" {
+    let sel = burst.geom_tests.r(10, 10, 100, 100)
+    assert burst.geom.tiles(sel, sel, burst.geom_tests.screen(), 64).is_empty()
+}
+
+test "tiles: a new selection covers the tiles it touches, row-major" {
+    let ts = burst.geom.tiles(burst.geom_tests.r(0, 0, 0, 0), burst.geom_tests.r(10, 10, 100, 100), burst.geom_tests.screen(), 64)
+    assert ts.len() == 4
+    assert ts[0] == [0, 0, 64, 64]
+    assert ts[1] == [64, 0, 64, 64]
+    assert ts[2] == [0, 64, 64, 64]
+    assert ts[3] == [64, 64, 64, 64]
+}
+
+test "tiles: growth right edge adds only the newly covered column" {
+    let ts = burst.geom.tiles(burst.geom_tests.r(0, 0, 64, 100), burst.geom_tests.r(0, 0, 128, 100), burst.geom_tests.screen(), 64)
+    assert ts.len() == 2
+    assert ts[0] == [64, 0, 64, 64]
+    assert ts[1] == [64, 64, 64, 64]
+}
+
+test "tiles: shrink removes only tiles outside the new selection" {
+    let ts = burst.geom.tiles(burst.geom_tests.r(0, 0, 128, 100), burst.geom_tests.r(0, 0, 64, 100), burst.geom_tests.screen(), 64)
+    assert ts.len() == 2
+    assert ts[0] == [64, 0, 64, 64]
+    assert ts[1] == [64, 64, 64, 64]
+}
+
+test "tiles: only tiles touching the symmetric difference are pushed" {
+    // old 0..200, new 64..264: tiles fully inside the overlap 64..200 are skipped.
+    let ts = burst.geom.tiles(burst.geom_tests.r(0, 0, 200, 100), burst.geom_tests.r(64, 0, 200, 100), burst.geom_tests.screen(), 64)
+    assert ts.len() == 6
+    assert ts[0] == [0, 0, 64, 64]
+    assert ts[1] == [192, 0, 64, 64]
+    assert ts[2] == [256, 0, 64, 64]
+    assert ts[3] == [0, 64, 64, 64]
+    assert ts[4] == [192, 64, 64, 64]
+    assert ts[5] == [256, 64, 64, 64]
+}
+
+test "tiles: a tile <= 0 means the 64px default" {
+    let a = burst.geom.tiles(burst.geom_tests.r(0, 0, 0, 0), burst.geom_tests.r(10, 10, 100, 100), burst.geom_tests.screen(), 0)
+    let b = burst.geom.tiles(burst.geom_tests.r(0, 0, 0, 0), burst.geom_tests.r(10, 10, 100, 100), burst.geom_tests.screen(), 64)
+    assert a == b
+    assert a.len() == 4
+}
+
+test "tiles: last column and row clip to the monitor" {
+    let ts = burst.geom.tiles(burst.geom_tests.r(0, 0, 0, 0), burst.geom_tests.r(750, 550, 48, 50), burst.geom_tests.screen(), 64)
+    assert ts.len() == 4
+    assert ts[0] == [704, 512, 64, 64]
+    assert ts[1] == [768, 512, 32, 64]
+    assert ts[2] == [704, 576, 64, 24]
+    assert ts[3] == [768, 576, 32, 24]
+}
+
+test "tiles: output stays monitor-local when the monitor has a root origin" {
+    let mon = burst.geom_tests.r(2048, 0, 3840, 2160)
+    let ts = burst.geom.tiles(burst.geom_tests.r(0, 0, 0, 0), burst.geom_tests.r(2058, 10, 100, 100), mon, 64)
+    assert ts.len() == 4
+    assert ts[0] == [0, 0, 64, 64]
+    assert ts[3] == [64, 64, 64, 64]
+}
+
+test "tiles: inputs outside the monitor are clamped" {
+    let ts = burst.geom.tiles(burst.geom_tests.r(0, 0, 0, 0), burst.geom_tests.r(700, 500, 900, 900), burst.geom_tests.screen(), 64)
+    assert ts.len() == 9
+    assert ts[0] == [640, 448, 64, 64]
+    assert ts[8] == [768, 576, 32, 24]
+}
+
+test "tiles: every tile lies inside the monitor and tiles are disjoint" {
+    let old = burst.geom_tests.r(5, 7, 431, 289)
+    let new = burst.geom_tests.r(97, 41, 655, 483)
+    let ts = burst.geom.tiles(old, new, burst.geom_tests.screen(), 64)
+    assert !ts.is_empty()
+    let i = 0
+    while i < ts.len() {
+        let a = ts[i]
+        assert a[0] >= 0 && a[1] >= 0
+        assert a[2] > 0 && a[3] > 0
+        assert a[0] + a[2] <= 800
+        assert a[1] + a[3] <= 600
+        let j = i + 1
+        while j < ts.len() {
+            let b = ts[j]
+            assert !(a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3])
+            j += 1
+        }
+        i += 1
+    }
+}
+
+test "tiles: no emitted tile is fully inside old and new" {
+    let old = burst.geom_tests.r(5, 7, 431, 289)
+    let new = burst.geom_tests.r(97, 41, 655, 483)
+    let ix = burst.geom.clamp_to(old, new)
+    assert !burst.geom.is_empty(ix)
+    let ts = burst.geom.tiles(old, new, burst.geom_tests.screen(), 64)
+    assert !ts.is_empty()
+    let i = 0
+    while i < ts.len() {
+        let t = ts[i]
+        let fully = t[0] >= ix.x && t[1] >= ix.y && t[0] + t[2] <= ix.x + ix.w && t[1] + t[3] <= ix.y + ix.h
+        assert !fully
+        i += 1
+    }
+}

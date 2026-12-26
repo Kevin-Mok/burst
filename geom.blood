@@ -1,0 +1,98 @@
+namespace burst
+
+/// A rectangle in pixels, monitor-local unless a caller says root.
+/// `w <= 0` or `h <= 0` is the empty rectangle, meaning "no selection".
+@derive(Copy, Eq, std.Show)
+pub struct burst.geom.Rect { x: i32, y: i32, w: i32, h: i32 }
+
+/// Dirty-tile edge. Small enough that one tile push stays under a millisecond.
+pub const burst.geom.TILE: i32 = 64
+
+/// A selection is only worth keeping when the user dragged a real area.
+pub const burst.geom.MIN_SHOT: i32 = 4
+
+/// Crosshair arm length: the box is `2 * ARM + 1` pixels wide.
+pub const burst.geom.CROSSHAIR_ARM: i32 = 7
+
+pub fn burst.geom.is_empty(r: burst.geom.Rect) -> bool { r.w <= 0 || r.h <= 0 }
+
+/// Normalized drag: the top-left corner plus a non-negative size, so a drag in
+/// any of the four directions yields the same rectangle.
+pub fn burst.geom.from_drag(ax: i32, ay: i32, bx: i32, by: i32) -> burst.geom.Rect {
+    let x = std.num.min(ax, bx)
+    let y = std.num.min(ay, by)
+    burst.geom.Rect {
+        x: x
+        y: y
+        w: std.num.max(ax, bx) - x
+        h: std.num.max(ay, by) - y
+    }
+}
+
+/// Intersection of `r` and `mon`; empty when the rectangles do not meet.
+pub fn burst.geom.clamp_to(r: burst.geom.Rect, mon: burst.geom.Rect) -> burst.geom.Rect {
+    let x0 = std.num.max(r.x, mon.x)
+    let y0 = std.num.max(r.y, mon.y)
+    let x1 = std.num.min(r.x + r.w, mon.x + mon.w)
+    let y1 = std.num.min(r.y + r.h, mon.y + mon.h)
+    if x1 <= x0 || y1 <= y0 {
+        burst.geom.Rect { x: x0, y: y0, w: 0, h: 0 }
+    } else {
+        burst.geom.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    }
+}
+
+pub fn burst.geom.valid_shot(r: burst.geom.Rect) -> bool {
+    r.w >= burst.geom.MIN_SHOT && r.h >= burst.geom.MIN_SHOT
+}
+
+/// The 15x15 crosshair box centred on the pointer, clipped to the monitor.
+pub fn burst.geom.hit_crosshair(px: i32, py: i32, mon: burst.geom.Rect) -> burst.geom.Rect {
+    burst.geom.clamp_to(
+        burst.geom.Rect {
+            x: px - burst.geom.CROSSHAIR_ARM
+            y: py - burst.geom.CROSSHAIR_ARM
+            w: burst.geom.CROSSHAIR_ARM * 2 + 1
+            h: burst.geom.CROSSHAIR_ARM * 2 + 1
+        }
+        mon
+    )
+}
+
+/// `[x, y, w, h]` tiles, monitor-local, covering the symmetric difference of
+/// `old` and `new`: a tile is pushed exactly when the part of it inside `old`
+/// differs from the part inside `new`, so an unchanged selection pushes nothing
+/// and a tile wholly inside their overlap is skipped. Empty rects mean "no
+/// selection"; `old` and `new` are clamped to `mon` here, and `tile <= 0` means
+/// 64. Output is row-major, disjoint, and clipped to `mon`.
+pub fn burst.geom.tiles(old: burst.geom.Rect, new: burst.geom.Rect, mon: burst.geom.Rect, tile: i32) -> Vec<[i32; 4]> {
+    let out = Vec.new<[i32; 4]>()
+    if burst.geom.is_empty(mon) { return out }
+    let step = if tile <= 0 { burst.geom.TILE } else { tile }
+    let o = burst.geom.clamp_to(old, mon)
+    let n = burst.geom.clamp_to(new, mon)
+    let right = mon.x + mon.w
+    let bottom = mon.y + mon.h
+    let y = mon.y
+    while y < bottom {
+        let x = mon.x
+        while x < right {
+            let w = std.num.min(step, right - x)
+            let h = std.num.min(step, bottom - y)
+            let t = burst.geom.Rect { x: x, y: y, w: w, h: h }
+            if !burst.geom.same_cover(burst.geom.clamp_to(o, t), burst.geom.clamp_to(n, t)) {
+                out.push([x - mon.x, y - mon.y, w, h])
+            }
+            x += step
+        }
+        y += step
+    }
+    out
+}
+
+/// Two empty rects cover the same (nothing); empty differs from any real rect.
+priv fn burst.geom.same_cover(a: burst.geom.Rect, b: burst.geom.Rect) -> bool {
+    if burst.geom.is_empty(a) { return burst.geom.is_empty(b) }
+    if burst.geom.is_empty(b) { return false }
+    a == b
+}
