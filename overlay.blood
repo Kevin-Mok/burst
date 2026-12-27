@@ -218,6 +218,19 @@ pub fn burst.overlay.Session.paint(mut s: burst.overlay.Session, sel: burst.geom
         burst.overlay.Session.compose_area(mut s, sel, draw_x, draw_y, t)
         burst.overlay.Session.push_area(s, t)
     }
+    // A tile wholly inside old and new is skipped above, but the old border
+    // ring inside it must still be erased when a selection edge sat on a tile
+    // boundary. Repaint both border bands explicitly.
+    let old_bands = burst.overlay.bands(s.last_sel, s.mon.w, s.mon.h)
+    for t in old_bands {
+        burst.overlay.Session.compose_area(mut s, sel, draw_x, draw_y, t)
+        burst.overlay.Session.push_area(s, t)
+    }
+    let new_bands = burst.overlay.bands(sel, s.mon.w, s.mon.h)
+    for t in new_bands {
+        burst.overlay.Session.compose_area(mut s, sel, draw_x, draw_y, t)
+        burst.overlay.Session.push_area(s, t)
+    }
     let _ = bx.x11.Core.flush(s.display)
     s.last_sel = sel
     s.last_px = draw_x
@@ -283,6 +296,41 @@ priv fn burst.overlay.Session.push_full(s: burst.overlay.Session) needs { bx.x11
     let fv: [u8] = s.frame.view_of()
     let _ = burst.Raw.copy_to(std.ffi.MutPtr.from_raw<u8>(s.frame_addr), fv, s.frame_len)
     let _ = bx.x11.Shm.put_image(s.display, s.overlay, s.gc, s.frame_img, 0, 0, 0, 0, s.mon.w.to_u32(), s.mon.h.to_u32(), 0)
+}
+
+/// The 2px border band inside `r` as monitor-local `[x, y, w, h]` rects, split
+/// into chunks of at most 128 px along their long axis.
+priv fn burst.overlay.bands(r: burst.geom.Rect, mon_w: i32, mon_h: i32) -> Vec<[i32; 4]> {
+    let out = Vec.new<[i32; 4]>()
+    if burst.geom.is_empty(r) { return out }
+    let d = burst.frame.BORDER_INNER
+    if r.x < 0 || r.y < 0 || r.x + r.w > mon_w || r.y + r.h > mon_h { return out }
+    if r.w <= d * 2 || r.h <= d * 2 {
+        let x = r.x
+        while x < r.x + r.w {
+            let w = std.num.min(128, r.x + r.w - x)
+            out.push([x, r.y, w, r.h])
+            x += w
+        }
+        return out
+    }
+    // Top and bottom bands, split along x.
+    let x = r.x
+    while x < r.x + r.w {
+        let w = std.num.min(128, r.x + r.w - x)
+        out.push([x, r.y, w, d])
+        out.push([x, r.y + r.h - d, w, d])
+        x += w
+    }
+    // Left and right bands, split along y.
+    let y = r.y + d
+    while y < r.y + r.h - d {
+        let h = std.num.min(128, r.y + r.h - d - y)
+        out.push([r.x, y, d, h])
+        out.push([r.x + r.w - d, y, d, h])
+        y += h
+    }
+    out
 }
 
 /// The 15x15 crosshair box at a monitor-local pointer, or the empty rect when the

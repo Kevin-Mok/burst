@@ -422,6 +422,7 @@ Launch: `card runner plans/burst-capture.md <card-id>` (one at a time, in card o
 - `shot`: `blood check`; `bash scripts/e2e-shot.sh` → `e2e shot: exit 0, 100 100 png, escape exit 2`; `scripts/latency.py --runs 5 -- ./burst shot` → `exec_to_grab_ms` 7.25-22.56, median 8.06 (maim baseline 21.6-45.2).
 - `clip`: `blood check`; `scripts/e2e-clip.sh` → `e2e clip: exit 0, 280,160 webm + gif`; odd 101x101 drag → exit 0, ffprobe `101,101`.
 - `border-outside`: `blood check`; `blood test` → `passed=39`; `bash scripts/e2e-shot.sh` → exit 0; `bash scripts/e2e-clip.sh` → exit 0; live `maim --hidecursor` hold-drag: selection edge pixel unchanged, white dash outside at x=sel_x-1, black ring x=sel_x-2; saved PNG interior equals pre-drag crop.
+- `border-ghost`: overlay repaints old/new 2px border bands explicitly; aligned-edge drag (selection right edge on 64px tile boundary) verified no stale line at old edge.
 - `wire-i3`: `bash scripts/install.sh && command -v burst && burst --help` → exit 0; `blood test` → `passed=35`; live i3 Print → PNG 120x80 + clipboard `image/png`; live i3 Shift+Print → WebM vp9 100x80. The host dotfiles binding change is outside this repository.
 
 ## Shot pitfalls (verified in scratch probes)
