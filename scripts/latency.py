@@ -141,7 +141,7 @@ def main():
         else:
             sys.exit(2)
     cmd = args[1:]
-    workdir = os.environ.get("LATENCY_TMP", "/tmp/agent CLI/burst-probe")
+    workdir = os.environ.get("LATENCY_TMP", "/tmp/burst-probe")
     os.makedirs(workdir, exist_ok=True)
     for i in range(runs):
         print(json.dumps(run(cmd, timeout, workdir, target)), flush=True)
