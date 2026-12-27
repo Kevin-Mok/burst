@@ -4,10 +4,11 @@ namespace burst
 /// i.e. about 55% brightness with rounding, never a float multiply.
 pub const burst.frame.DIM_NUM: u32 = 140
 
-/// Distance in pixels outside the selection of the dashed white line.
+/// Thickness in pixels of the solid black line on the selection edge.
 pub const burst.frame.BORDER_OUTER: i32 = 1
 
-/// Distance in pixels outside the selection of the solid black outline.
+/// Border band depth inside the selection: the black edge at inset 0 and the
+/// dashed white line at inset 1.
 pub const burst.frame.BORDER_INNER: i32 = 2
 
 /// Crosshair arm length: each arm spans `2 * ARM + 1` pixels.
@@ -36,10 +37,9 @@ pub fn burst.frame.compose(src: [u8], stride: i64, mon_w: i32, mon_h: i32, mut o
 /// rect is written, so a tile repaint never touches the rest of the frame.
 ///
 /// Each pixel starts as the snapshot, dimmed unless it is inside the selection.
-/// The selection interior is left byte-for-byte as the snapshot; its border
-/// rings sit outside it, a dashed white line at one pixel out and a solid black
-/// outline at two pixels out. A crosshair is drawn last at `(cross_x, cross_y)`;
-/// `cross_x < 0`, `cross_y < 0` or a centre off the monitor means no crosshair.
+/// A selection then gets a black 1px edge with a dashed white line at inset 1,
+/// and finally a crosshair is drawn at `(cross_x, cross_y)`; `cross_x < 0`,
+/// `cross_y < 0` or a centre off the monitor means no crosshair.
 pub fn burst.frame.compose_rect(src: [u8], stride: i64, mon_w: i32, mon_h: i32, mut out: [u8], rx: i32, ry: i32, rw: i32, rh: i32, sel_x: i32, sel_y: i32, sel_w: i32, sel_h: i32, cross_x: i32, cross_y: i32) {
     if rw <= 0 || rh <= 0 { return }
     let bx0 = std.num.max(rx, 0)
@@ -81,6 +81,18 @@ pub fn burst.frame.compose_rect(src: [u8], stride: i64, mon_w: i32, mon_h: i32, 
     if cross_x >= 0 && cross_y >= 0 && cross_x < mon_w && cross_y < mon_h {
         burst.frame.cross(mut out, stride, bx0, by0, bx1, by1, cross_x, cross_y)
     }
+}
+
+/// Final PNG pixels for a selection: compose the selection exactly as the
+/// overlay shows it (black 1px edge, dashed white inset line) without the
+/// crosshair, then crop it as straight RGBA, alpha 255. The saved image
+/// therefore matches the selection box, border included.
+pub fn burst.frame.finish_rgba(src: [u8], stride: i64, mon_w: i32, mon_h: i32, sel_x: i32, sel_y: i32, sel_w: i32, sel_h: i32) -> Vec<u8> {
+    if sel_w <= 0 || sel_h <= 0 { return Vec.new<u8>() }
+    let size = stride.to_u64() * mon_h.to_u64()
+    let tmp = Vec.filled<u8>(size, 0u8)
+    burst.frame.compose_rect(src, stride, mon_w, mon_h, mut tmp, sel_x, sel_y, sel_w, sel_h, sel_x, sel_y, sel_w, sel_h, -1, -1)
+    burst.frame.crop_rgba(tmp.view_of(), stride, sel_x, sel_y, sel_w, sel_h)
 }
 
 /// Crop `(x, y, w, h)` of the BGRX snapshot as straight RGBA, alpha 255.
@@ -157,36 +169,22 @@ priv fn burst.frame.dash_col(mut out: [u8], stride: i64, y0: i32, y1: i32, x: i3
     }
 }
 
-/// Selection border, entirely outside the selection: the dashed white ring at
-/// `BORDER_OUTER` pixels out and the solid black ring at `BORDER_INNER` pixels
-/// out, so not one interior pixel is overdrawed. Both rings close their corners
-/// at the same offset in both axes, and the compose rect clips anything that
-/// falls off the monitor.
+/// Selection border, all inside the selection: dashed white at inset 1 drawn
+/// first, then the solid black 1px edge so the corners stay black.
 priv fn burst.frame.border(mut out: [u8], stride: i64, bx0: i32, by0: i32, bx1: i32, by1: i32, sel_x: i32, sel_y: i32, sel_w: i32, sel_h: i32) {
-    let woff = burst.frame.BORDER_OUTER
-    let boff = burst.frame.BORDER_INNER
-    let sx1 = sel_x + sel_w
-    let sy1 = sel_y + sel_h
-    // White ring: left/top lines are `woff` pixels out, right/bottom lines are
-    // `woff` pixels past the last interior pixel. Each ring's rows and columns
-    // run from one woff step past the corner to the other, so corners close.
-    let wl = sel_x - woff
-    let wt = sel_y - woff
-    let wr = sx1 + woff - 1
-    let wb = sy1 + woff - 1
-    burst.frame.dash_row(mut out, stride, wl, sx1 + woff, wt, sel_x, bx0, by0, bx1, by1)
-    burst.frame.dash_row(mut out, stride, wl, sx1 + woff, wb, sel_x, bx0, by0, bx1, by1)
-    burst.frame.dash_col(mut out, stride, wt, sy1 + woff, wl, sel_y, bx0, by0, bx1, by1)
-    burst.frame.dash_col(mut out, stride, wt, sy1 + woff, wr, sel_y, bx0, by0, bx1, by1)
-    // Black ring further out, drawn after the white so the outer corners win.
-    let bl = sel_x - boff
-    let bt = sel_y - boff
-    let br = sx1 + boff - 1
-    let bb = sy1 + boff - 1
-    burst.frame.solid_row(mut out, stride, bl, sx1 + boff, bt, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
-    burst.frame.solid_row(mut out, stride, bl, sx1 + boff, bb, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
-    burst.frame.solid_col(mut out, stride, bt, sy1 + boff, bl, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
-    burst.frame.solid_col(mut out, stride, bt, sy1 + boff, br, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
+    let inset = burst.frame.BORDER_INNER - 1
+    let lx = sel_x + inset
+    let rx = sel_x + sel_w - inset
+    let ty = sel_y + inset
+    let by = sel_y + sel_h - inset
+    burst.frame.dash_row(mut out, stride, lx, rx, ty, sel_x, bx0, by0, bx1, by1)
+    burst.frame.dash_row(mut out, stride, lx, rx, by - 1, sel_x, bx0, by0, bx1, by1)
+    burst.frame.dash_col(mut out, stride, ty, by, lx, sel_y, bx0, by0, bx1, by1)
+    burst.frame.dash_col(mut out, stride, ty, by, rx - 1, sel_y, bx0, by0, bx1, by1)
+    burst.frame.solid_row(mut out, stride, sel_x, sel_x + sel_w, sel_y, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
+    burst.frame.solid_row(mut out, stride, sel_x, sel_x + sel_w, sel_y + sel_h - 1, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
+    burst.frame.solid_col(mut out, stride, sel_y, sel_y + sel_h, sel_x, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
+    burst.frame.solid_col(mut out, stride, sel_y, sel_y + sel_h, sel_x + sel_w - 1, bx0, by0, bx1, by1, 0u8, 0u8, 0u8)
 }
 
 /// White plus with a 1px black band above and below the horizontal arm and left

@@ -30,7 +30,7 @@ pub fn burst.shot.run(args: Vec<str>, plain: bool) -> u8 needs { std.sys.Stdio, 
         return 2
     }
 
-    let pixels = burst.frame.crop_rgba(s.snapshot.view_of(), s.stride, sel.x, sel.y, sel.w, sel.h)
+    let pixels = burst.frame.finish_rgba(s.snapshot.view_of(), s.stride, s.mon.w, s.mon.h, sel.x, sel.y, sel.w, sel.h)
     let img = image.Image { w: sel.w.to_u32(), h: sel.h.to_u32(), pixels }
     let png = try { image.png_encode(img)? } catch { _ => {
         burst.shot.err(plain, "PNG encode failed")
